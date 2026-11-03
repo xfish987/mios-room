@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+.idea/
+**/build/
+local.properties
+*.jks
+*.keystore
+.env*
+output/
+*.hprof
+*.db*
+credentials/
+*.log
+release/
