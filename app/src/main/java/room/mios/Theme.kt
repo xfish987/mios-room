@@ -1,17 +1,22 @@
 package room.mios
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -51,7 +56,9 @@ val MioColors = lightColorScheme(primary = Mauve, onPrimary = Color.White, prima
     Icon(painterResource(id), label, modifier.size(22.dp), tint = tint)
 }
 @Composable fun Avatar(character: Character, size: Int = 56) {
-    Box(Modifier.size(size.dp).background(listOf(Lilac, Sage, Blush)[character.tint.mod(3)], RoundedCornerShape((size * .34f).dp)), contentAlignment = Alignment.Center) {
+    val bitmap = remember(character.avatarPng) { if (character.avatarPng.isBlank()) null else runCatching { val bytes = java.util.Base64.getDecoder().decode(character.avatarPng); val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options); options.inSampleSize = (maxOf(options.outWidth, options.outHeight) / 256).coerceAtLeast(1); options.inJustDecodeBounds = false; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap() }.getOrNull() }
+    if (bitmap != null) { Image(bitmap, character.name, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop); return }
+    Box(Modifier.size(size.dp).background(listOf(Lilac, Sage, Blush)[character.tint.mod(3)], CircleShape), contentAlignment = Alignment.Center) {
         Text(character.initials.ifBlank { character.name.take(1) }, fontFamily = FontFamily.Serif, fontSize = (size * .38f).sp, color = Mauve)
     }
 }

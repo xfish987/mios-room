@@ -28,7 +28,7 @@ import javax.crypto.spec.GCMParameterSpec
 abstract class MioDatabase : RoomDatabase() { abstract fun local(): LocalDao }
 val Context.preferences by preferencesDataStore("mio_preferences")
 
-class LocalStore(context: Context) {
+class LocalStore(private val context: Context) {
     private val db = Room.databaseBuilder(context, MioDatabase::class.java, "mio.db").build()
     private val dao = db.local()
     private val preferences = context.preferences
@@ -38,6 +38,26 @@ class LocalStore(context: Context) {
     suspend fun initialize() = lock.withLock {
         if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
         else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
+        updateUnlocked { data ->
+            if (data.bundledPresetVersion >= 1) data else {
+                val preset = TavernPresets.read(context.assets.open("presets/rong-rhea-v8.json").bufferedReader().use { it.readText() }, "RONG × Rhea｜緋墨書房 V8-1").copy(id = "rong-rhea-v8")
+                data.copy(presets = data.presets + preset, bundledPresetVersion = 1)
+            }
+        }
+        updateUnlocked { data -> data.copy(presets = data.presets.map { preset ->
+            if (preset.id != "gentle") preset else {
+                val required = defaultPreset().entries.filter { it.id in listOf("charPersonality", "worldInfoBefore", "worldInfoAfter", "jailbreak") && preset.entries.none { existing -> existing.id == it.id } }
+                preset.copy(entries = preset.entries.filterNot { it.id == "userLastReply" }.toMutableList().apply { val at = indexOfFirst { it.id == "charDescription" }.takeIf { it >= 0 } ?: 0; addAll(at, required.filter { it.id != "jailbreak" }); addAll(required.filter { it.id == "jailbreak" }) }, source = if (preset.source.isEmpty()) defaultPreset().source else preset.source)
+            }
+        }) }
+        val config = settings.first()
+        if (config.channels.isEmpty()) {
+            val channel = AiChannel(id = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "legacy", name = if (config.baseUrl.contains("api.deepseek.com")) "DeepSeek" else "原有自定义渠道", provider = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "custom", baseUrl = config.baseUrl, model = config.model, temperature = config.temperature, topP = config.topP, maxTokens = config.maxTokens, contextChars = config.contextChars)
+            val oldKey = secret("chat")
+            if (oldKey.isNotBlank()) setSecret("channel_${channel.id}", oldKey)
+            saveSettings(config.copy(channels = listOf(channel), activeChannelId = channel.id))
+            setSecret("chat", "")
+        }
     }
     private suspend fun updateUnlocked(block: (AppData) -> AppData) {
         val current = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData()

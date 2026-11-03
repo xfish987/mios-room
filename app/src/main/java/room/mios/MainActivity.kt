@@ -70,6 +70,12 @@ class MainActivity : ComponentActivity() {
     val presetImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.action { val raw = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.readLimitedText(2_000_000) ?: error("无法读取文件") }; vm.importPreset(raw) }
     }
+    val cardImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.action {
+            val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { stream -> val bytes = stream.readBytesLimited(20_000_000); bytes } ?: error("无法读取角色卡") }
+            vm.importCharacter(bytes)
+        }
+    }
     LaunchedEffect(notice) { if (notice.isNotBlank()) { snackbar.showSnackbar(notice); vm.clearNotice() } }
     val story = data.stories.find { it.id == storyId }
     BackHandler(storyId != null || route.isNotBlank()) { if (route.isNotBlank()) route = "" else storyId = null }
@@ -83,18 +89,22 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize().padding(padding)) {
             if (!ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             else when {
-                route == "ai" || route == "parameters" || route == "memory" || route == "reading" -> SettingsEditor(route, settings, vm) { route = "" }
+                route == "ai" -> ChannelSettings(settings, vm) { route = "" }
+                route == "parameters" || route == "memory" || route == "reading" -> SettingsEditor(route, settings, vm) { route = "" }
                 route == "presets" -> Page("预设", "让每段故事，有自己的语气", { route = "" }, actions = { IconButton(onClick = { presetImport.launch(arrayOf("application/json", "text/*")) }) { Glyph("upload", "导入预设") }; IconButton(onClick = { preset = Preset(entries = defaultPreset().entries) }) { Glyph("plus", "新增预设") } }) {
-                    item { Note("沿用 AIRP 的提示词编排与会话选项。支持基础 SillyTavern JSON 导入；高级宏、世界书、HTML 和正则扩展仍在迁移。") }
+                    item { Note("使用 SillyTavern prompts / prompt_order 编排；预设独立管理正则。网页扩展保留但不执行。") }
                     items(data.presets, key = { it.id }) { p -> MenuRow("book", p.name, "${p.entries.size} 个条目 · ${p.entries.count { PromptEngine.isOption(it) }} 个选项") { preset = p } }
                 }
                 route == "personas" -> Page("用户角色", "这一次，你是谁？", { route = "" }, actions = { IconButton(onClick = { persona = Persona() }) { Glyph("plus", "新增用户角色") } }) {
-                    items(data.personas, key = { it.id }) { p -> MenuRow("people", p.name, p.description.ifBlank { "添加你的故事身份" }) { persona = p } }
+                    items(data.personas, key = { it.id }) { p ->
+                        Column { Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { vm.activatePersona(p.id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = data.activePersonaId == p.id, onClick = { vm.activatePersona(p.id) }); Avatar(p, 40); Spacer(Modifier.width(8.dp)); Text(if (data.activePersonaId == p.id) "已激活 · ${p.name}" else p.name) }; MenuRow("people", "编辑 ${p.name}", p.description.ifBlank { "添加你的故事身份" }) { persona = p } }
+                    }
+                    item { Note("激活身份用于新故事。已有故事可在房间设置中单独切换。") }
                 }
                 route == "story" && story != null -> StorySettings(story, data, vm, onBack = { route = "" }, onDelete = { vm.deleteStory(story.id); storyId = null; route = "" })
-                story != null -> ChatScreen(story, data, settings, vm, onBack = { storyId = null }, onSettings = { route = "story" })
-                tab == 0 -> HomeScreen(data, onOpen = { storyId = it }, onNew = { tab = 1 })
-                tab == 1 -> ContactsScreen(data, onEdit = { character = it }, onChat = { vm.newStory(it) { id -> storyId = id } })
+                story != null -> key(story.id) { ChatScreen(story, data, settings, vm, onBack = { storyId = null }, onSettings = { route = "story" }, onOpenStory = { id -> vm.openStory(id) { storyId = it } }) }
+                tab == 0 -> HomeScreen(data, onOpen = { id -> vm.openStory(id) { storyId = it } }, onNew = { tab = 1 })
+                tab == 1 -> ContactsScreen(data, onImport = { cardImport.launch(arrayOf("application/json", "image/png", "application/octet-stream")) }, onEdit = { character = it }, onChat = { c -> val existing = data.latestStory(c.id); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c) { id -> storyId = id } })
                 else -> SettingsHome(onOpen = { route = it }, onExport = { export.launch("mios-room-backup.json") }, onImport = { import.launch(arrayOf("application/json")) })
             }
         }
@@ -127,7 +137,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable fun HomeScreen(data: AppData, onOpen: (String) -> Unit, onNew: () -> Unit) {
-    Page("Mio’s room", "留一点时间，给故事里的你。", actions = { IconButton(onClick = onNew) { Glyph("plus", "开启新故事") } }) {
+    Page("Mio’s room", "留一点时间，给故事里的你。", actions = { IconButton(onClick = onNew) { Glyph("plus", "选择角色") } }) {
         item {
             Box(Modifier.fillMaxWidth().height(200.dp).background(Brush.linearGradient(listOf(Color(0xFFECE6EF), Color(0xFFF1E5E4), Color(0xFFF3EDE6))), RoundedCornerShape(28.dp))) {
                 Botanical(Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).width(105.dp).height(170.dp))
@@ -156,15 +166,15 @@ class MainActivity : ComponentActivity() {
         item { Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { Glyph("moon", modifier = Modifier.size(14.dp), tint = Muted); Spacer(Modifier.width(8.dp)); Text("故事与记忆，安放在此刻。", fontSize = 12.sp, color = Muted) } }
     }
 }
-@Composable fun ContactsScreen(data: AppData, onEdit: (Character) -> Unit, onChat: (Character) -> Unit) {
-    Page("联系人", "每一次相遇，都有自己的故事。", actions = { IconButton(onClick = { onEdit(Character()) }) { Glyph("plus", "新建角色") } }) {
+@Composable fun ContactsScreen(data: AppData, onImport: () -> Unit, onEdit: (Character) -> Unit, onChat: (Character) -> Unit) {
+    Page("联系人", "每一次相遇，都有自己的故事。", actions = { IconButton(onClick = onImport) { Glyph("upload", "导入角色卡") }; IconButton(onClick = { onEdit(Character()) }) { Glyph("plus", "新建角色") } }) {
         item { Note("选择一位角色，开始独立的故事。角色资料和聊天记录都保存在本机。") }
         items(data.characters, key = { it.id }) { c ->
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) { Avatar(c, 64); Column(Modifier.weight(1f)) { Text(c.name, fontFamily = FontFamily.Serif, fontSize = 23.sp); Text(c.personality.ifBlank { "等待了解的故事角色" }, fontSize = 13.sp, color = Muted, maxLines = 2) }; IconButton(onClick = { onEdit(c) }) { Glyph("edit", "编辑 ${c.name}") } }
                     Text(c.description.ifBlank { "为这位角色写下第一段介绍。" }, color = Muted, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    OutlinedButton(onClick = { onChat(c) }, modifier = Modifier.fillMaxWidth()) { Glyph("chat"); Spacer(Modifier.width(8.dp)); Text("开启新故事") }
+                    OutlinedButton(onClick = { onChat(c) }, modifier = Modifier.fillMaxWidth()) { Glyph("chat"); Spacer(Modifier.width(8.dp)); Text(if (data.stories.any { it.characterId == c.id }) "继续会话" else "开启新故事") }
                 }
             }
         }
@@ -187,7 +197,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onSettings: () -> Unit) {
+@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onSettings: () -> Unit, onOpenStory: (String) -> Unit) {
     val character = data.characters.find { it.id == story.characterId } ?: return
     val persona = data.personas.find { it.id == story.personaId }
     val preset = data.presets.find { it.id == story.presetId } ?: data.presets.first()
@@ -198,6 +208,9 @@ class MainActivity : ComponentActivity() {
     var selected by remember { mutableStateOf<Message?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
     var deletion by remember { mutableStateOf<Message?>(null) }
+    var conversations by remember { mutableStateOf(false) }
+    fun flushDraft() { if (running != story.id && draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
+    BackHandler { flushDraft(); onBack() }
     val list = rememberLazyListState()
     var follow by remember(story.id) { mutableStateOf(true) }
     LaunchedEffect(draft) { kotlinx.coroutines.delay(350); if (draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
@@ -206,9 +219,10 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(story.messages.size, live) { if (follow && story.messages.isNotEmpty()) list.scrollToItem(story.messages.lastIndex + 1) }
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Glyph("back", "返回最近聊天") }; Avatar(character, 40)
+            IconButton(onClick = { flushDraft(); onBack() }) { Glyph("back", "返回最近聊天") }; Avatar(character, 40)
             Column(Modifier.weight(1f).padding(start = 12.dp)) { Text(character.name, fontFamily = FontFamily.Serif, fontSize = 21.sp); Text(story.title, fontSize = 11.sp, color = Muted, maxLines = 1) }
-            IconButton(onClick = onSettings) { Glyph("settings", "故事设置与记忆") }
+            IconButton(onClick = { flushDraft(); conversations = true }) { Glyph("book", "会话管理") }
+            IconButton(onClick = { flushDraft(); onSettings() }) { Glyph("settings", "故事设置与记忆") }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(28.dp, 24.dp, 28.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
@@ -216,11 +230,20 @@ class MainActivity : ComponentActivity() {
             items(story.messages, key = { it.id }) { message ->
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (message.role == "user") persona?.name ?: "我" else character.name, color = if (message.role == "user") Color(0xFF78836F) else Mauve, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        if (message.role == "user" && persona != null) { Avatar(persona, 28); Spacer(Modifier.width(8.dp)) }; Text(if (message.role == "user") persona?.name ?: "我" else character.name, color = if (message.role == "user") Color(0xFF78836F) else Mauve, fontSize = 13.sp, modifier = Modifier.weight(1f))
                         IconButton(onClick = { selected = message }, modifier = Modifier.size(48.dp), enabled = running != story.id) { Glyph("more", "消息操作", modifier = Modifier.size(18.dp), tint = Muted) }
                     }
                     val text = if (message.status == "running" && running == story.id) live.ifBlank { message.text } else message.text
-                    Text(text.ifBlank { if (message.status == "error") "未收到回复，请重试。" else "正在写下故事…" }, fontFamily = FontFamily.Serif, fontSize = settings.fontSize.sp, lineHeight = (settings.fontSize * settings.lineHeight).sp, color = Ink)
+                    val readable = remember(text, preset.regexScripts, persona?.name, character.name, story.messages.size, message.edited) { TavernRegex.apply(text, preset.regexScripts, if (message.role == "user") 1 else 2, true, story.messages.lastIndex - story.messages.indexOf(message), edited = message.edited, macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我")))) }
+                    Text(readable.ifBlank { if (message.status == "error") "未收到回复，请重试。" else "正在写下故事…" }, fontFamily = FontFamily.Serif, fontSize = settings.fontSize.sp, lineHeight = (settings.fontSize * settings.lineHeight).sp, color = Ink)
+                    if (message.role == "assistant") {
+                        val choices = Regex("<w2g>([\\s\\S]*?)</w2g>").find(text)?.groupValues?.get(1)?.lines()?.map(String::trim)?.filter(String::isNotBlank).orEmpty()
+                        if (choices.isNotEmpty()) {
+                            var expanded by remember(message.id) { mutableStateOf(false) }
+                            TextButton(onClick = { expanded = !expanded }) { Glyph("sliders"); Spacer(Modifier.width(8.dp)); Text(if (expanded) "收起行动选项" else "行动选项 · ${choices.size}") }
+                            if (expanded) choices.forEach { choice -> OutlinedButton(onClick = { draft = (draft + " " + choice.replace(Regex("^[A-Z][：:]\\s*"), "")).trim() }, modifier = Modifier.fillMaxWidth()) { Text(choice) } }
+                        }
+                    }
                     if (message.status == "partial") Text("生成已中断 · 内容已保留", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
@@ -230,7 +253,11 @@ class MainActivity : ComponentActivity() {
                 Text("${preset.name} · 会话选项", fontSize = 13.sp, color = Mauve)
                 val entries = preset.entries.filter { PromptEngine.isOption(it) }
                 if (entries.isEmpty()) Note("预设暂无选项，可在条目编辑中添加。")
-                entries.forEach { entry -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, if (entry.exclusive) true else !PromptEngine.enabled(entry, preset, it)) } }, verticalAlignment = Alignment.CenterVertically) { Text(entry.optionName, modifier = Modifier.weight(1f), fontSize = 14.sp); if (entry.exclusive) RadioButton(selected = PromptEngine.enabled(entry, preset, story), onClick = { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, true) } }) else Switch(checked = PromptEngine.enabled(entry, preset, story), onCheckedChange = { value -> vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, value) } }) } }
+                entries.groupBy { it.group.ifBlank { "其他选项" } }.forEach { (group, rows) ->
+                    Text(group, color = Mauve, modifier = Modifier.padding(vertical = 8.dp))
+                    rows.forEach { entry -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, if (entry.exclusive) true else !PromptEngine.enabled(entry, preset, it)) } }, verticalAlignment = Alignment.CenterVertically) { Text(entry.optionName, modifier = Modifier.weight(1f), fontSize = 14.sp); if (entry.exclusive) RadioButton(selected = PromptEngine.enabled(entry, preset, story), onClick = { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, true) } }) else Switch(checked = PromptEngine.enabled(entry, preset, story), onCheckedChange = { value -> vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, value) } }) } }
+                }
+
             }
         }
         Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
@@ -241,6 +268,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    if (conversations) ConversationManager(character, story, data, vm, { conversations = false }, { id -> conversations = false; onOpenStory(id) }, { conversations = false; onBack() })
     selected?.let { message -> AlertDialog(onDismissRequest = { selected = null }, title = { Text("这段文字") }, text = { Column { TextButton(onClick = { editing = message; selected = null }) { Text("编辑") }; TextButton(onClick = { vm.remember(story.id, message); selected = null }) { Text("存为记忆") }; if (message.id == story.messages.lastOrNull()?.id && story.messages.any { it.role == "user" }) TextButton(onClick = { vm.send(story.id, "", regenerate = true); selected = null }) { Text("重新生成最后回复") }; TextButton(onClick = { deletion = message; selected = null }) { Text("删除", color = MaterialTheme.colorScheme.error) } } }, confirmButton = { TextButton(onClick = { selected = null }) { Text("关闭") } }) }
     editing?.let { message -> TextEditorDialog("编辑消息", message.text, onClose = { editing = null }, onSave = { vm.editMessage(story.id, message, it); editing = null }) }
     deletion?.let { message -> AlertDialog(onDismissRequest = { deletion = null }, title = { Text("删除这条消息？") }, text = { Text("关联记忆也会移除，避免回忆到已删除的内容。") }, confirmButton = { TextButton(onClick = { vm.editMessage(story.id, message, null); deletion = null }) { Text("删除") } }, dismissButton = { TextButton(onClick = { deletion = null }) { Text("取消") } }) }

@@ -1,0 +1,62 @@
+package room.mios
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun ChannelSettings(settings: Settings, vm: MioViewModel, onBack: () -> Unit) {
+    var editing by remember { mutableStateOf<AiChannel?>(null) }
+    val running by vm.runningStory.collectAsStateWithLifecycle()
+    val keys by vm.keyStatus.collectAsStateWithLifecycle()
+    Page("AI 连接", "每个渠道独立保存模型与密钥", onBack, actions = {
+        IconButton(onClick = { editing = AiChannel(id = newId(), name = "自定义渠道", provider = "custom", baseUrl = "https://", model = "") }) { Glyph("plus", "新增渠道") }
+    }) {
+        item { Note("选择 DeepSeek 模板或自定义兼容接口。启动和切换渠道均不联网；只有拉取模型、测试连接和生成时调用 API。") }
+        items(settings.channels, key = { it.id }) { channel ->
+            Surface(shape = MaterialTheme.shapes.large) {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = settings.activeChannelId == channel.id, enabled = running == null, onClick = { vm.activateChannel(channel.id) })
+                    Column(Modifier.weight(1f).clickable { editing = channel }.padding(8.dp)) { Text(channel.name); Note(channel.model.ifBlank { "尚未选择模型" }) }
+                    IconButton(onClick = { editing = channel }) { Glyph("edit", "编辑渠道 ${channel.name}") }
+                }
+            }
+        }
+        item { OutlinedButton(onClick = { editing = AiChannel(id = newId(), name = "DeepSeek") }, modifier = Modifier.fillMaxWidth()) { Text("从 DeepSeek 模板新建") } }
+        item { OutlinedButton(onClick = vm::testConnection, enabled = keys.first && running == null && settings.model.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (running == "test") "测试中…" else "测试当前渠道") }; Note("测试会发送简短文本，可能产生 API 费用。") }
+    }
+    editing?.let { original ->
+        var value by remember(original.id) { mutableStateOf(original) }
+        var key by remember(original.id) { mutableStateOf("") }
+        var choose by remember(original.id) { mutableStateOf(false) }
+        var manual by remember(original.id) { mutableStateOf(false) }
+        val busy by vm.modelsBusy.collectAsStateWithLifecycle()
+        val status by vm.notice.collectAsStateWithLifecycle()
+        EditorShell("AI 渠道", value != original || key.isNotBlank(), { editing = null }, { vm.saveChannel(value, key) { editing = null } }, value.name.isNotBlank() && value.baseUrl.startsWith("https://") && running == null) {
+            if (status.isNotBlank()) Note(status)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = value.provider == "deepseek", onClick = { if (value.provider != "deepseek") value = value.copy(provider = "deepseek", baseUrl = "https://api.deepseek.com", models = emptyList(), model = "") }, label = { Text("DeepSeek") })
+                FilterChip(selected = value.provider == "custom", onClick = { value = value.copy(provider = "custom") }, label = { Text("自定义") })
+            }
+            Field("渠道名称", value.name, { value = value.copy(name = it) })
+            Field("API 地址", value.baseUrl, { value = value.copy(baseUrl = it, models = emptyList()) }, hint = "兼容 OpenAI 的 API 根地址，可包含 /v1")
+            Field("API Key（留空保留此渠道密钥）", key, { key = it }, secret = true)
+            Button(onClick = { vm.fetchModels(value, key) { rows -> value = value.copy(models = rows); choose = true } }, enabled = !busy && value.baseUrl.startsWith("https://"), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在拉取…" else "拉取模型") }
+            ExposedDropdownMenuBox(expanded = choose, onExpandedChange = { if (value.models.isNotEmpty()) choose = it }) {
+                OutlinedTextField(value = value.model, onValueChange = {}, readOnly = true, label = { Text("选择模型") }, placeholder = { Text(if (value.models.isEmpty()) "先拉取模型" else "请从列表选择") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = choose) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable))
+                ExposedDropdownMenu(expanded = choose, onDismissRequest = { choose = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+                    value.models.forEach { model -> DropdownMenuItem(text = { Text(model) }, onClick = { value = value.copy(model = model); choose = false; manual = false }) }
+                }
+            }
+            TextButton(onClick = { manual = !manual }) { Text(if (manual) "返回模型列表" else "无法拉取？手动填写") }
+            if (manual) Field("手动模型名称", value.model, { value = value.copy(model = it) }, hint = "仅用于渠道不提供模型列表的情况。")
+            Note("保存后激活此渠道。密钥经 Android Keystore 加密，不参与备份。")
+        }
+    }
+}

@@ -22,13 +22,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable fun Field(label: String, value: String, onChange: (String) -> Unit, lines: Int = 1, secret: Boolean = false, hint: String? = null) {
     OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth(), minLines = lines, maxLines = if (lines > 1) 12 else 1, singleLine = lines == 1, shape = RoundedCornerShape(16.dp), visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None, supportingText = hint?.let { { Text(it) } })
 }
-@Composable fun EditorShell(title: String, dirty: Boolean, onClose: () -> Unit, onSave: () -> Unit, canSave: Boolean = true, body: @Composable ColumnScope.() -> Unit) {
+@Composable fun EditorShell(title: String, dirty: Boolean, onClose: () -> Unit, onSave: () -> Unit, canSave: Boolean = true, tabs: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
     var discard by remember { mutableStateOf(false) }
     fun close() { if (dirty) discard = true else onClose() }
     Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = Paper) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = { close() }) { Glyph("back", "返回") }; Text(title, modifier = Modifier.weight(1f), fontSize = 21.sp, fontFamily = FontFamily.Serif); TextButton(enabled = canSave, onClick = onSave) { Text("保存") } }
+                tabs()
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
             }
         }
@@ -36,24 +37,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("有未保存的修改") }, text = { Text("返回后，这次编辑的内容将被丢弃。") }, confirmButton = { TextButton(onClick = onClose) { Text("放弃修改") } }, dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } })
     }
 }
-@Composable fun CharacterEditor(original: Character, onClose: () -> Unit, onSave: (Character) -> Unit) {
-    var value by remember { mutableStateOf(original) }
-    EditorShell("角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { Avatar(value.copy(name = value.name.ifBlank { "新" }), 80) }
-        Field("名字", value.name, { value = value.copy(name = it) })
-        Field("角色描述", value.description, { value = value.copy(description = it) }, 4)
-        Field("性格", value.personality, { value = value.copy(personality = it) }, 2)
-        Field("故事背景", value.scenario, { value = value.copy(scenario = it) }, 3)
-        Field("开场白", value.greeting, { value = value.copy(greeting = it) }, 4)
-        Field("对话示例", value.examples, { value = value.copy(examples = it) }, 3)
-        Text("头像底色", fontSize = 14.sp, color = Muted)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("雾紫", "鼠尾草", "灰粉").forEachIndexed { index, name -> FilterChip(selected = value.tint == index, onClick = { value = value.copy(tint = index) }, label = { Text(name) }) } }
-        Note("第一版使用名字头像。所有资料仅在本机保存；发送消息时，会将相关设定交给你选择的 AI。")
-    }
-}
 @Composable fun PersonaEditor(original: Persona, onClose: () -> Unit, onSave: (Persona) -> Unit) {
     var value by remember { mutableStateOf(original) }
-    EditorShell("用户角色", value != original, onClose, { onSave(value) }, value.name.isNotBlank()) {
+    var avatarBusy by remember { mutableStateOf(false) }
+    EditorShell("用户角色", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy) {
+        AvatarPicker(value.name, value.avatarPng, { value = value.copy(avatarPng = it) }, { avatarBusy = it })
         Field("故事中的名字", value.name, { value = value.copy(name = it) })
         Field("身份与自我描述", value.description, { value = value.copy(description = it) }, 6)
         Note("在每段故事的设置中选择身份。切换身份只影响之后的 AI 请求，不修改已有聊天。")
@@ -62,32 +50,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable fun TextEditorDialog(title: String, original: String, onClose: () -> Unit, onSave: (String) -> Unit) {
     var value by remember { mutableStateOf(original) }
     EditorShell(title, value != original, onClose, { onSave(value) }, value.isNotBlank()) { Field("内容", value, { value = it }, 10) }
-}
-@Composable fun PresetEditor(original: Preset, onClose: () -> Unit, onSave: (Preset) -> Unit) {
-    var value by remember { mutableStateOf(original) }
-    var selected by remember { mutableStateOf<PromptEntry?>(null) }
-    EditorShell("提示词预设", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && value.entries.isNotEmpty()) {
-        Field("预设名称", value.name, { value = value.copy(name = it) })
-        Note("从上到下编排。会话选项保存在各自故事中；编辑预设不会覆盖故事里已选择的开关。")
-        value.entries.forEachIndexed { index, entry ->
-            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).clickable { selected = entry }.padding(vertical = 8.dp)) { Text("${index + 1}. ${entry.name}", fontSize = 16.sp); Text(if (entry.marker) "动态内容" else if (entry.optionName.isNotBlank()) "选项 · ${entry.optionName}" else entry.role, color = Muted, fontSize = 12.sp) }
-                        Switch(checked = entry.enabled, enabled = entry.id != "userLastReply", onCheckedChange = { on -> value = value.copy(entries = value.entries.map { if (it.id == entry.id) it.copy(enabled = on) else it }) })
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        IconButton(enabled = index > 0, onClick = { val items = value.entries.toMutableList(); java.util.Collections.swap(items, index, index - 1); value = value.copy(entries = items) }) { Glyph("up", "上移 ${entry.name}") }
-                        IconButton(enabled = index < value.entries.lastIndex, onClick = { val items = value.entries.toMutableList(); java.util.Collections.swap(items, index, index + 1); value = value.copy(entries = items) }) { Glyph("down", "下移 ${entry.name}") }
-                        IconButton(onClick = { selected = entry }) { Glyph("edit", "编辑 ${entry.name}") }
-                        if (!entry.marker) IconButton(onClick = { value = value.copy(entries = value.entries.filterNot { it.id == entry.id }) }) { Glyph("delete", "删除 ${entry.name}") }
-                    }
-                }
-            }
-        }
-        OutlinedButton(onClick = { selected = PromptEntry() }, modifier = Modifier.fillMaxWidth()) { Glyph("plus"); Spacer(Modifier.width(8.dp)); Text("新增条目") }
-    }
-    selected?.let { entry -> PromptEntryEditor(entry, onClose = { selected = null }, onSave = { changed -> value = value.copy(entries = if (value.entries.any { it.id == changed.id }) value.entries.map { if (it.id == changed.id) changed else it } else value.entries + changed); selected = null }) }
 }
 @Composable fun PromptEntryEditor(original: PromptEntry, onClose: () -> Unit, onSave: (PromptEntry) -> Unit) {
     var value by remember { mutableStateOf(original) }
@@ -105,36 +67,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 Field("选项分组", value.group, { value = value.copy(group = it) })
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("同组互斥单选", modifier = Modifier.weight(1f)); Switch(checked = value.exclusive, enabled = value.group.isNotBlank(), onCheckedChange = { value = value.copy(exclusive = it) }) }
             }
-            Note("基础变量：{{char}} 角色名，{{user}} 用户角色名。")
+            Field("注入顺序 · injection_order", value.order.toString(), { it.toIntOrNull()?.let { n -> value = value.copy(order = n) } })
+            Note("支持 {{char}}、{{user}}、{{getvar::变量}}、{{setvar::变量::值}}、{{addvar::变量::值}} 等宏。")
         }
     }
 }
 
 @Composable fun SettingsEditor(section: String, original: Settings, vm: MioViewModel, onBack: () -> Unit) {
     var value by remember(section) { mutableStateOf(original) }
-    var chatKey by remember { mutableStateOf("") }
     var embeddingKey by remember { mutableStateOf("") }
-    var clearChat by remember { mutableStateOf(false) }
     var clearEmbedding by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var baseline by remember(section) { mutableStateOf(original) }
     val keys by vm.keyStatus.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
-    val dirty = value != baseline || chatKey.isNotBlank() || embeddingKey.isNotBlank() || clearChat || clearEmbedding
+    val dirty = value != baseline || embeddingKey.isNotBlank() || clearEmbedding
     fun close() { if (dirty) discard = true else onBack() }
     LaunchedEffect(original) { if (original == value) { baseline = original } }
     BackHandler { close() }
     val title = when (section) { "ai" -> "AI 连接"; "parameters" -> "生成参数"; "memory" -> "记忆模型"; else -> "阅读外观" }
     Page(title, "所有设置保存在本机", { close() }) {
         when (section) {
-            "ai" -> {
-                item { Note("使用 DeepSeek 或兼容 Chat Completions 的 HTTPS 接口。仅点击发送或测试时联网。") }
-                item { Field("API 地址", value.baseUrl, { value = value.copy(baseUrl = it) }) }
-                item { Field("模型名称", value.model, { value = value.copy(model = it) }) }
-                item { Field(if (keys.first) "API Key（已保存，留空保留）" else "API Key", chatKey, { chatKey = it; clearChat = false }, secret = true) }
-                if (keys.first) item { Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = clearChat, onCheckedChange = { clearChat = it }); Text("保存时移除现有密钥", fontSize = 14.sp) } }
-                item { OutlinedButton(onClick = { vm.testConnection() }, enabled = keys.first && running == null && !dirty, modifier = Modifier.fillMaxWidth()) { Text(if (running == "test") "测试中…" else "测试已保存的连接") }; Note("测试会发送一句简短文本，可能产生少量 API 费用。") }
-            }
             "parameters" -> {
                 item { Text("温度  ${"%.2f".format(value.temperature)}"); Slider(value = value.temperature.toFloat(), onValueChange = { value = value.copy(temperature = it.toDouble()) }, valueRange = 0f..2f); Note("越高越富于变化；模型不支持的参数可能被拒绝。") }
                 item { Text("Top P  ${"%.2f".format(value.topP)}"); Slider(value = value.topP.toFloat(), onValueChange = { value = value.copy(topP = it.toDouble()) }, valueRange = .05f..1f) }
@@ -157,7 +110,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 item { Surface(shape = RoundedCornerShape(24.dp)) { Text("窗外的雨停了。\n\n“慢慢来，”Mio 说，“故事才刚刚开始。”", modifier = Modifier.padding(24.dp), fontFamily = FontFamily.Serif, fontSize = value.fontSize.sp, lineHeight = (value.fontSize * value.lineHeight).sp) } }
             }
         }
-        item { Button(onClick = { vm.saveSettings(value, if (clearChat) "" else chatKey.takeIf { it.isNotBlank() }, if (clearEmbedding) "" else embeddingKey.takeIf { it.isNotBlank() }); chatKey = ""; embeddingKey = ""; clearChat = false; clearEmbedding = false }, modifier = Modifier.fillMaxWidth()) { Text("保存设置") } }
+        item { Button(onClick = { vm.saveSettings(value, null, if (clearEmbedding) "" else embeddingKey.takeIf { it.isNotBlank() }); embeddingKey = ""; clearEmbedding = false }, modifier = Modifier.fillMaxWidth()) { Text("保存设置") } }
     }
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("有未保存的设置") }, text = { Text("返回将放弃本次修改。") }, confirmButton = { TextButton(onClick = onBack) { Text("放弃修改") } }, dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } })
 }

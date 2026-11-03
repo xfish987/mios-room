@@ -14,24 +14,40 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
     @Volatile private var current: Call? = null
     @Volatile private var queryCall: Call? = null
     fun stop() { current?.cancel(); queryCall?.cancel() }
+    suspend fun models(baseUrl: String, key: String): List<String> = withContext(Dispatchers.IO) {
+        val base = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions").removeSuffix("/models")
+        val validation = request("$base/models", key, buildJsonObject {})
+        http.newCall(validation.newBuilder().get().build()).execute().use { response ->
+            check(response.isSuccessful) { "拉取模型失败（HTTP ${response.code}）" }
+            val root = codec.parseToJsonElement(response.body?.string() ?: error("模型列表为空")).jsonObject
+            val models = root["data"]?.jsonArray?.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }?.filter { it.isNotBlank() }?.distinct()?.sorted() ?: error("无法识别模型列表")
+            require(models.isNotEmpty()) { "此渠道没有可用模型，可手动填写模型名称" }
+            models
+        }
+    }
     private fun request(url: String, key: String, payload: JsonObject): Request {
         require(url.startsWith("https://") && java.net.URI(url).host != null && java.net.URI(url).userInfo == null) { "请填写有效的 HTTPS API 地址" }
         require(key.isNotBlank()) { "请先在设置中保存 API Key" }
         return Request.Builder().url(url).header("Authorization", "Bearer $key").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
     }
-    suspend fun chat(settings: Settings, key: String, messages: List<ChatTurn>, onText: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
+    internal fun chatRequest(settings: Settings, key: String, messages: List<ChatTurn>): Request {
+        val base = settings.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+        val prefix = java.net.URI(base).host == "api.deepseek.com" && messages.lastOrNull()?.role == "assistant"
         val payload = buildJsonObject {
             put("model", settings.model); put("stream", true); put("temperature", settings.temperature); put("top_p", settings.topP); put("max_tokens", settings.maxTokens)
-            put("messages", codec.parseToJsonElement(codec.encodeToString(messages)))
+            put("messages", JsonArray(messages.mapIndexed { index, turn -> buildJsonObject { put("role", turn.role); put("content", turn.content); if (prefix && index == messages.lastIndex) put("prefix", true) } }))
         }
-        val base = settings.baseUrl.trim().trimEnd('/')
-        val call = http.newCall(request(if (base.endsWith("/chat/completions")) base else "$base/chat/completions", key, payload))
+        val endpoint = if (prefix) "https://api.deepseek.com/beta/chat/completions" else "$base/chat/completions"
+        return request(endpoint, key, payload)
+    }
+    suspend fun chat(settings: Settings, key: String, messages: List<ChatTurn>, onText: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
+        val call = http.newCall(chatRequest(settings, key, messages))
         current = call
         try {
             call.execute().use { response ->
                 check(response.isSuccessful) { "AI 请求失败（HTTP ${response.code}），请检查地址、密钥与模型。" }
                 val source = response.body?.source() ?: error("API 返回空响应")
-                val text = StringBuilder()
+                val text = StringBuilder(messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content.orEmpty())
                 if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
                     while (!source.exhausted()) {
                         val line = source.readUtf8Line() ?: break

@@ -23,6 +23,25 @@ class AiClientTest {
     }
     @After fun teardown() { server.shutdown() }
     private fun url(path: String) = server.url(path).newBuilder().host("localhost").build().toString()
+    @Test fun deepseekAssistantPrefillUsesOfficialPrefixProtocol() {
+        val request = client.chatRequest(Settings(baseUrl = "https://api.deepseek.com/v1"), "test-key", listOf(ChatTurn("user", "hello"), ChatTurn("assistant", "<story_plot><think>")))
+        assertEquals("https://api.deepseek.com/beta/chat/completions", request.url.toString())
+        val buffer = okio.Buffer(); request.body!!.writeTo(buffer)
+        assertTrue(buffer.readUtf8().contains("\"prefix\":true"))
+        val custom = client.chatRequest(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("assistant", "prefix")))
+        assertEquals("/v1/chat/completions", custom.url.encodedPath)
+    }
+    @Test fun modelsUseChannelEndpointAndAuthorizationAndDeduplicate() = runBlocking {
+        server.enqueue(MockResponse().setBody("{\"data\":[{\"id\":\"model-b\"},{\"id\":\"model-a\"},{\"id\":\"model-b\"}]}"))
+        assertEquals(listOf("model-a", "model-b"), client.models(url("/v1/chat/completions"), "channel-key"))
+        val request = server.takeRequest()
+        assertEquals("GET", request.method); assertEquals("/v1/models", request.path); assertEquals("Bearer channel-key", request.getHeader("Authorization"))
+    }
+    @Test fun modelsFailureDoesNotExposeResponseBody() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("private-key-material"))
+        val error = runCatching { client.models(url("/v1"), "channel-secret") }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(error.contains("401")); assertFalse(error.contains("private-key-material")); assertFalse(error.contains("channel-secret"))
+    }
     @Test fun sseAccumulatesOnlyVisibleContent() = runBlocking {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"，Mio\"}}]}\n\ndata: [DONE]\n\n"))
         val chunks = mutableListOf<String>()
