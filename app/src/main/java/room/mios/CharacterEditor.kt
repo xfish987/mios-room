@@ -23,10 +23,10 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
     out.toByteArray()
 }
 
-@Composable fun CharacterEditor(original: Character, onClose: () -> Unit, onSave: (Character) -> Unit) {
+@Composable fun CharacterEditor(original: Character, onClose: () -> Unit, onSave: (Character) -> Unit, initialPage: Int = 0) {
     var value by remember { mutableStateOf(original) }
     var avatarBusy by remember { mutableStateOf(false) }
-    var page by remember { mutableIntStateOf(0) }
+    var page by remember(initialPage) { mutableIntStateOf(initialPage) }
     var selected by remember { mutableStateOf<JsonObject?>(null) }
     var selectedIndex by remember { mutableIntStateOf(-1) }
     var notice by remember { mutableStateOf("") }
@@ -55,7 +55,7 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
             value = value.copy(book = book.changed("entries" to JsonArray(normalized))); "世界书已载入"
         }.getOrElse { it.message ?: "世界书导入失败" } }
     }
-    EditorShell("角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, tabs = {
+    EditorShell(if (initialPage == 1) "世界书管理" else "角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, tabs = {
         Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("角色", "世界书", "导出").forEachIndexed { i, title -> FilterChip(selected = page == i, onClick = { page = i }, label = { Text(title) }) } }
     }) {
         if (notice.isNotBlank()) Note(notice)

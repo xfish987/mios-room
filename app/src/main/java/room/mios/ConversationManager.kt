@@ -21,7 +21,10 @@ import java.util.Locale
     var deleting by remember { mutableStateOf<Story?>(null) }
     var renaming by remember { mutableStateOf<Story?>(null) }
     val running by vm.runningStory.collectAsStateWithLifecycle()
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper) {
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = Paper, dragHandle = null) {
+        Box {
+        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.chat_background), null, Modifier.matchParentSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text("${character.name} 的会话", style = MaterialTheme.typography.titleLarge)
             Note("${rows.size} 段独立会话 · 聊天与记忆分别保存")
@@ -44,6 +47,7 @@ import java.util.Locale
                 }
             }
             if (running != null) Note("生成结束或停止后，可新建和切换会话。")
+        }
         }
     }
     deleting?.let { story -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除这段会话？") }, text = { Text("「${story.title}」中的聊天、草稿及关联记忆将被删除，角色卡和其他会话会保留。") }, confirmButton = { TextButton(onClick = {

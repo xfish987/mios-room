@@ -1,5 +1,34 @@
 # 开发预览验收
 
+## 0.3.1 本机签名交付（2026-11-04）
+
+- versionName 0.3.1、versionCode 5；65 项单元测试全部通过，debug / release APK 构建通过。Lint debug 0 错误 / 27 警告，release 0 错误 / 28 警告。
+- 新交互专项通过：点击正文中间隐藏上下栏并扩大正文，再次点击恢复；滑动位置保留；流式连续 8 次更新保留网页及首段节点、不强制跳动，并可继续手动滑动；`#### *文字*` 渲染为包含斜体的四级标题。
+- Android 15 模拟器全套最初 13 项有 1 项新测试断言失败（原生惯性滚动未结束）；修正测试等待惯性结束及小数滚动值解析后，新流式用例单项通过。其余原有用例在该轮通过，真实 API 用例跳过。
+- 最后一轮直接运行全套 13 项：11 项通过、1 项 JavaScript 回调等待超过 5 秒、1 项真实 API 用例跳过。超时发生在两个模拟器并发期间，此 JavaScript 用例此前两轮通过；未将末次全套结果宣称为全部通过。用户要求尽快释放内存后已关闭全部本轮 Gradle / Kotlin JVM 与模拟器，没有继续重跑。
+- APK 使用独立长期 RSA 4096 签名，apksigner 校验通过；证书 SHA-256 见 `LOCAL_SIGNING.md`。签名包 SHA-256：`3a365e70580c9e13616896120ee4165f18e580b9150fdd157bae124d1a2e19dc`。
+- 本轮没有使用真实 API，没有实体手机或长期签名 APK 的安装/升级验收；独立 release 验收模拟器在完成安装前按用户要求关闭。未进行异机密钥恢复演练。
+- APK 和校验文件在 `release/`；交互截图与直接运行记录在 `output/qa/0.3.1/`；两目录均不进入 Git，APK 可作为 GitHub Release 附件留档。
+
+## 0.3.0 发布准备复核（2026-11-04）
+
+- versionName 0.3.0，versionCode 4；本轮本机 debug APK 构建成功，不能作为正式签名包。
+- `:app:testDebugUnitTest :app:assembleDebug :app:lintDebug` 通过：64 项单元测试，0 失败；Lint 0 错误，仍有 EXIF 安全 API、Compose 风格和依赖更新提示。
+- `:app:connectedDebugAndroidTest` 通过：12 项中 11 项通过；opt-in 真实 API 测试在全套运行中按设计跳过。备份/恢复与首页横幅编辑单项均独立复跑通过。
+- 真实 API 单项：DeepSeek 聊天与摘要、智谱 embedding 索引、混合召回和缓存复用通过；密钥由隐藏输入临时注入，测试结束后凭据被测试删除，临时传输文件清理。密钥未写入仓库或测试报告。
+- `LongMemoryRunnerTest` 补正 MockWebServer 使用的 TLS 地址，测试固定连接 `127.0.0.1` 并匹配证书 SAN；退避、重试与关键词超时回退通过。
+- 当前 Room schema 仍为 v1 单 JSON 文档；已在 `RELEASE_READINESS.md` / `MIGRATION.md` 定义非破坏迁移、备份恢复和 release 签名门槛。
+- 尚未生成长期 release keystore，也未进行实体手机验收或正式签名升级安装；因此尚未产出或发布 0.3.0 release APK。
+
+## 首版交付收尾复核（2026-11-03）
+
+- 交付版本保持 0.2.0 开发预览，不将其改标为正式生产版。
+- 重新执行 assembleDebug、testDebugUnitTest、lintDebug 成功（现有任务命中缓存）；测试报告 37 项、0 失败/错误，Lint 0 错误、6 警告。
+- release APK 与构建 APK 的 SHA-256 一致，apksigner 验证通过；成功覆盖安装至 emulator-5554。
+- 重跑 smoke-sessions.py 通过：同角色多会话切换与草稿隔离、联系人继续最近会话、重命名与删除后回到其他会话。
+- 本轮 GitHub Actions 查询返回 HTTP 404，无法确认远端 CI 结果，不宣称 CI 通过。
+- 未进行真实 API、真机或生产签名验收；其他功能沿用下方既有验收记录。
+
 ## 0.2.0 本轮复核（2026-11-03）
 
 - 本轮增加多渠道模型拉取与下拉选择、CCv3 卡与世界书、内置 RONG 预设和正则编辑、用户身份激活、头像选择裁剪、单角色多会话。
@@ -37,7 +66,7 @@
 
 - 未进行 DeepSeek / 智谱真实账号调用、真实 Android 手机验收或长时间后台测试。
 - 本地接口测试不能证明所有兼容供应商都支持相同参数；应用允许自定义地址和模型。
-- Lint 有 3 项非阻断提示：图标缺少单色主题变体、minSdk=26 时资源 v26 标记冗余、Glyph 参数顺序风格提示；没有错误。
+- Lint 0.3.0 复核：0 错误、27 条非阻断警告；已把有安全提示的平台 EXIF API 改为 AndroidX，剩余主要是依赖版本/版本目录、Compose 风格和 WebView 手势无障碍建议。
 - APK 使用开发 debug 签名，不是正式发布包。CI 的 debug 签名可能与本机不同；后续正式更新前需确定长期签名。
 - 未对备份恢复执行完整模拟器端到端验收；恢复操作先有覆盖确认，解析失败不写入数据。备份不含 API 密钥与偏好设置。
 - 高级 AIRP、自动摘要等未迁移部分见 MIGRATION.md。单文档 Room 存储适合框架阶段，长记录场景待拆表优化。
@@ -48,3 +77,27 @@
 - 将当前 APK 覆盖安装至模拟器，重跑 `scripts/smoke-android.py` 成功：离线阅读与选项、创建角色并重启保留、未修改预设退出、AI 与向量设置入口。
 - 安装包整理到 `release/mios-room-0.1.0-preview.apk`（13,938,908 字节），SHA-256：`7266f02a38ad3ac41626579038554261bf9960bb25d084c224996b2ec563a475`；同目录附 `SHA256SUMS.txt`。
 - 运行产物与本机启动脚本不纳入应用源码提交。
+
+
+## 2026-11-04 视觉更新
+
+- 角色页采用搜索、收藏与自定义标签筛选、大封面卡、浅色信息面板和新增入口；保留现有底部导航及角色长按操作。收藏沿用本地角色标签存储。
+- 首页、角色页和设置页使用随包 Logo；思源宋体 Regular / Bold OTF 与字体许可均已打包，标题和阅读正文不依赖设备的 Serif 字体。
+- 通用页面、全屏编辑与头像裁剪、会话管理的原奶黄底改为本地渐变背景，设置底部只读取并显示实际版本号。应用图标使用提供的门形图适配自适应图标。
+- Android 12+ 启动主题改为透明图标与浅紫白底，移除系统启动屏退出动画；本地数据未就绪时显示提供的加载图，不增加人工等待。系统启动阶段仍然存在，需在实际手机确认厂商启动过渡效果。
+- 本次运行 assembleDebug、testDebugUnitTest 成功；模拟器覆盖安装、冷启动、三个主页 Logo、收藏及重启保存、标签管理、工具菜单、新建入口、版本号、阅读/生成参数/角色编辑/会话管理背景与导航检查通过。未调用真实 API，未进行真实手机验收。
+- 截图证据位于 output/qa/：characters-redesign.png、home-logo.png、settings-logo.png、settings-version.png、parameters-background.png、reading-background.png、character-editor-background.png、conversations-background.png。
+
+
+## 2026-11-04 翻页阅读与方案验收
+
+- 一条消息一页，支持页内上下滚动、左右翻页、目录跳转、进度线末端圆形末页按钮；输入栏保留选项与发送/停止，释放 48dp 宽度。
+- 右上角五项菜单分别打开会话、世界书、角色档案、阅读外观和记忆管理；实际模拟器逐项进入、返回及预览检查通过。消息长按编辑、记忆、删除与末条回复重生成功能保留。
+- 指定素材目录的 _1.jpeg / _2.jpeg 分别作为角色/USER 的测试头像，测试 APK 资产为 reader-character.jpeg / reader-user.jpeg。截图与像素区域比较验证左右翻页、目录跳转、新增用户页及流式角色页的归属不变。默认头像不透明度 38%，四边渐隐；缺失头像不借用其他角色图片。
+- 初始 Mio 一次性补齐固定 cover-01.jpg 头像，保留用户自选头像及已删除角色；首页移除“示例”标签。
+- 阅读方案具备新增、另存为、重命名、删除、切换启用、未保存调整确认与整页预览。背景、头像显示/位置/大小/透明度、字体、字号/字重、颜色、缩进、字距/行距/段距及四侧留白均持久化；偏好更新采用 DataStore 原子修改。
+- 实际用系统文件选择器导入素材中的 SemiBold OTF，用 Photo Picker 导入本机背景；预览、保存、进程重启后启用状态、删除方案及自动回退至雾光均通过。思源宋体七种字重打包，不依赖手机的宋体替代。
+- 用户明确允许仅正文使用 WebView。离线测试覆盖 Markdown 强调、对白样式、HTML 按钮事件、JS 定时器及 CSS 动效；文档不暴露原生接口/密钥或本地文件，外部请求受资源拦截和 CSP 限制。页面使用独立本地来源，支持自身本地存储；不等同于完整 SillyTavern 扩展宿主。
+- 构建、46 项单元测试、8 项完整模拟器 UI 测试通过，Lint 0 错误（现有及版本/资源风格提示仍有警告）。末页按钮移动后额外通过 3 项导航、头像归属与空页回归测试。
+- 证据：output/qa/book-instrumentation-final.txt、book-progress-controls-test.txt、book-user-portrait.png、book-character-portrait.png、book-local-js.png、appearance-imported-font.png、appearance-imported-background.png、appearance-profile-persisted.png、book-directory.png。
+- 本轮未使用真实 API 凭据、未验证真实供应商流式调用或真实手机；APK 为本机 debug 签名开发预览。

@@ -23,6 +23,29 @@ class AiClientTest {
     }
     @After fun teardown() { server.shutdown() }
     private fun url(path: String) = server.url(path).newBuilder().host("localhost").build().toString()
+    @Test fun reasoningIsExplicitlyDisabledByDefaultAndChannelSpecific() {
+        fun body(settings: Settings): String { val b = okio.Buffer(); client.chatRequest(settings, "test", listOf(ChatTurn("user", "hi"))).body!!.writeTo(b); return b.readUtf8() }
+        assertTrue(body(Settings()).contains("\"thinking\":{\"type\":\"disabled\"}"))
+        assertTrue(body(Settings().withChannel(AiChannel(reasoningEnabled = true))).contains("\"thinking\":{\"type\":\"enabled\"}"))
+        assertFalse(body(Settings(baseUrl = url("/"))).contains("thinking"))
+    }
+    @Test fun batchEmbeddingsValidateIndexDimensionsNormalizeAndCanOmitDimensions() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"data":[{"index":1,"embedding":[0,2]},{"index":0,"embedding":[3,0]}]}"""))
+        val vectors = client.embeddings(Settings(embeddingUrl = url("/embeddings"), dimensions = 2, embeddingSendDimensions = false), "test", listOf("甲", "乙"))
+        assertEquals(listOf(listOf(1f, 0f), listOf(0f, 1f)), vectors)
+        assertFalse(server.takeRequest().body.readUtf8().contains("dimensions"))
+        server.enqueue(MockResponse().setBody("""{"data":[{"index":0,"embedding":[0,0]}]}"""))
+        assertTrue(runCatching { client.embeddings(Settings(embeddingUrl = url("/embeddings"), dimensions = 2), "test", listOf("甲")) }.isFailure)
+    }
+    @Test fun summaryRejectsTruncationAndAcceptsValidatedJson() = runBlocking {
+        val text = """{"title":"约定","summary":"周三碰面","facts":[],"events":[]}"""
+        fun reply(reason: String) = kotlinx.serialization.json.buildJsonObject { put("choices", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.buildJsonObject { put("finish_reason", kotlinx.serialization.json.JsonPrimitive(reason)); put("message", kotlinx.serialization.json.buildJsonObject { put("content", kotlinx.serialization.json.JsonPrimitive(text)) }) }))) }.toString()
+        server.enqueue(MockResponse().setBody(reply("stop")))
+        assertEquals("约定", client.summarize(Settings(baseUrl = url("/v1")), "test", "[1] 周三碰面").title)
+        assertTrue(server.takeRequest().body.readUtf8().contains("json_object"))
+        server.enqueue(MockResponse().setBody(reply("length")))
+        assertTrue(runCatching { client.summarize(Settings(baseUrl = url("/v1")), "test", "原文") }.isFailure)
+    }
     @Test fun deepseekAssistantPrefillUsesOfficialPrefixProtocol() {
         val request = client.chatRequest(Settings(baseUrl = "https://api.deepseek.com/v1"), "test-key", listOf(ChatTurn("user", "hello"), ChatTurn("assistant", "<story_plot><think>")))
         assertEquals("https://api.deepseek.com/beta/chat/completions", request.url.toString())

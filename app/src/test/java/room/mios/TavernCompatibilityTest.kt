@@ -27,7 +27,7 @@ class TavernCompatibilityTest {
     private fun rong() = TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG V8")
     @Test fun suppliedPresetRetainsAllPromptsRegexAndExtensionsOnExport() {
         val preset = rong()
-        assertEquals(77, preset.entries.size); assertEquals(8, preset.regexScripts.size)
+        assertEquals(78, preset.entries.size); assertEquals(8, preset.regexScripts.size)
         val again = TavernPresets.read(TavernPresets.json(preset))
         assertEquals(preset.entries.map { it.id }, again.entries.map { it.id })
         assertEquals(preset.regexScripts, again.regexScripts)

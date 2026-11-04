@@ -72,7 +72,7 @@ fun cropAvatarPng(bitmap: Bitmap, transform: AvatarCropState): String {
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        RoomBackdrop {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose, enabled = !busy) { Glyph("back", "取消裁剪") }

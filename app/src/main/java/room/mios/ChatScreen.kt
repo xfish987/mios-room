@@ -1,0 +1,274 @@
+package room.mios
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onSettings: () -> Unit, onOpenStory: (String) -> Unit) {
+    val character = data.characters.find { it.id == story.characterId } ?: return
+    val persona = data.personas.find { it.id == story.personaId }
+    val preset = data.presets.find { it.id == story.presetId } ?: data.presets.first()
+    val running by vm.runningStory.collectAsStateWithLifecycle()
+    val live by vm.liveText.collectAsStateWithLifecycle()
+    var draft by rememberSaveable(story.id) { mutableStateOf(story.draft) }
+    var submittedDraft by remember(story.id) { mutableStateOf<String?>(null) }
+    var options by rememberSaveable(story.id) { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var messageJump by remember { mutableStateOf<String?>(null) }
+    var panel by rememberSaveable(story.id) { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<Message?>(null) }
+    var editing by remember { mutableStateOf<Message?>(null) }
+    var deletion by remember { mutableStateOf<Message?>(null) }
+    fun flushDraft() { if (running != story.id && draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
+    BackHandler { flushDraft(); onBack() }
+    LaunchedEffect(draft) { kotlinx.coroutines.delay(350); if (draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
+    LaunchedEffect(story.messages.lastOrNull { it.role == "user" }?.id) {
+        val submitted = submittedDraft
+        if (submitted != null && story.messages.lastOrNull { it.role == "user" }?.text == submitted.trim()) {
+            if (draft == submitted) draft = ""
+            submittedDraft = null
+        }
+    }
+
+    BookReader(
+        story = story, character = character, persona = persona, preset = preset, settings = settings,
+        live = live, generating = running == story.id, canSend = running == null,
+        draft = draft, onDraft = { draft = it },
+        onBack = { flushDraft(); onBack() }, onMenu = { menu = true },
+        onOptions = { options = true }, onMessage = { if (running != story.id) selected = it },
+        onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } }, requestedMessage = messageJump, onRequestHandled = { messageJump = null }
+    )
+
+    if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("这一段故事", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 8.dp))
+            listOf("conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), "reading" to ("reading" to "阅读外观"), "memory" to ("memory" to "记忆管理")).forEach { (destination, item) ->
+                MenuRow(item.first, item.second, when (destination) {
+                    "conversations" -> "新建、切换与整理会话"
+                    "world" -> "关键词、条目与故事背景"
+                    "character" -> "角色设定与头像"
+                    "reading" -> "正文字号与行距"
+                    else -> "只属于这段故事的回忆"
+                }) { flushDraft(); menu = false; panel = destination }
+            }
+        }
+    }
+    if (options) ModalBottomSheet(onDismissRequest = { options = false }, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("${preset.name} · 会话选项", fontFamily = RoomSerif, fontSize = 18.sp, color = Ink)
+            TextButton(onClick = { options = false; flushDraft(); onSettings() }) { Text("故事身份与预设"); Glyph("next", modifier = Modifier.size(16.dp)) }
+            val entries = preset.entries.filter { PromptEngine.isOption(it) }
+            if (entries.isEmpty()) Note("预设暂无选项，可在条目编辑中添加。")
+            entries.groupBy { it.group.ifBlank { "其他选项" } }.forEach { (group, rows) ->
+                Text(group, color = Mauve, modifier = Modifier.padding(vertical = 8.dp))
+                rows.forEach { entry ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, if (entry.exclusive) true else !PromptEngine.enabled(entry, preset, it)) } }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(entry.optionName, modifier = Modifier.weight(1f), fontSize = 14.sp, color = Ink)
+                        if (entry.exclusive) RadioButton(selected = PromptEngine.enabled(entry, preset, story), onClick = { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, true) } })
+                        else Switch(checked = PromptEngine.enabled(entry, preset, story), onCheckedChange = { value -> vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, value) } })
+                    }
+                }
+            }
+        }
+    }
+    when (panel) {
+        "conversations" -> ConversationManager(character, story, data, vm, { panel = null }, { id -> panel = null; onOpenStory(id) }, { panel = null; onBack() })
+        "world", "character" -> CharacterEditor(character, onClose = { panel = null }, onSave = { vm.saveCharacter(it); panel = null }, initialPage = if (panel == "world") 1 else 0)
+        "reading" -> Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { ReadingAppearanceScreen(settings, vm, { panel = null }, story) } }
+        }
+        "memory" -> LongMemoryScreen(story, data, settings, vm, { panel = null }, { id -> panel = null; messageJump = id })
+    }
+    selected?.let { message -> AlertDialog(onDismissRequest = { selected = null }, title = { Text("这段文字") }, text = { Column { TextButton(onClick = { editing = message; selected = null }) { Text("编辑") }; TextButton(onClick = { vm.remember(story.id, message); selected = null }) { Text("存为记忆") }; if (message.id == story.messages.lastOrNull()?.id && story.messages.any { it.role == "user" }) TextButton(onClick = { vm.send(story.id, "", regenerate = true); selected = null }) { Text("重新生成最后回复") }; TextButton(onClick = { deletion = message; selected = null }) { Text("删除", color = MaterialTheme.colorScheme.error) } } }, confirmButton = { TextButton(onClick = { selected = null }) { Text("关闭") } }) }
+    editing?.let { message -> TextEditorDialog("编辑消息", message.text, onClose = { editing = null }, onSave = { vm.editMessage(story.id, message, it); editing = null }) }
+    deletion?.let { message -> AlertDialog(onDismissRequest = { deletion = null }, title = { Text("删除这条消息？") }, text = { Text("关联记忆将失效，避免引用已删除的内容。") }, confirmButton = { TextButton(onClick = { vm.editMessage(story.id, message, null); deletion = null }) { Text("删除") } }, dismissButton = { TextButton(onClick = { deletion = null }) { Text("取消") } }) }
+}
+
+/** One real message per page. Vertical scroll belongs to each page, horizontal scroll to the book. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun BookReader(
+    story: Story, character: Character, persona: Persona?, preset: Preset, settings: Settings,
+    live: String, generating: Boolean, canSend: Boolean, draft: String, onDraft: (String) -> Unit,
+    onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit, onMessage: (Message) -> Unit,
+    onSend: () -> Unit, requestedMessage: String? = null, onRequestHandled: () -> Unit = {}
+) {
+    val messages = story.messages
+    val pager = rememberPagerState(initialPage = messages.lastIndex.coerceAtLeast(0), pageCount = { messages.size.coerceAtLeast(1) })
+    val scope = rememberCoroutineScope()
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    var directory by rememberSaveable(story.id) { mutableStateOf(false) }
+    var immersive by rememberSaveable(story.id) { mutableStateOf(false) }
+    BackHandler(enabled = immersive) { immersive = false }
+    val toggleReading = { keyboard?.hide(); immersive = !immersive }
+    var previousIds by remember(story.id) { mutableStateOf(messages.map { it.id }.toSet()) }
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        val tail = messages.lastOrNull()
+        val appended = tail != null && tail.id !in previousIds
+        previousIds = messages.map { it.id }.toSet()
+        if (appended) pager.animateScrollToPage(messages.lastIndex)
+        else if (pager.currentPage > messages.lastIndex.coerceAtLeast(0)) pager.scrollToPage(messages.lastIndex.coerceAtLeast(0))
+    }
+    Box(Modifier.fillMaxSize()) {
+    ReadingBackgroundLayer(settings.activeReadingProfile(), settings.readingBackgrounds)
+    LaunchedEffect(requestedMessage) { requestedMessage?.let { id -> val index = messages.indexOfFirst { it.id == id }; if (index >= 0) pager.animateScrollToPage(index); onRequestHandled() } }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        AnimatedVisibility(visible = !immersive, enter = expandVertically(expandFrom = Alignment.Top), exit = shrinkVertically(shrinkTowards = Alignment.Top)) {
+        Column {
+        Box(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Text(story.title, fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 96.dp))
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) { Glyph("back", "返回最近聊天") }
+            Row(Modifier.align(Alignment.CenterEnd)) {
+                IconButton(onClick = { directory = true }) { Glyph("directory", "阅读目录") }
+                IconButton(onClick = onMenu) { Glyph("more", "故事菜单") }
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Mauve.copy(alpha = .18f), thickness = .7.dp)
+        }
+        }
+        HorizontalPager(
+            state = pager, modifier = Modifier.weight(1f).fillMaxWidth().testTag("book-pages"),
+            key = { index -> messages.getOrNull(index)?.id ?: "empty-page" },
+            verticalAlignment = Alignment.Top
+        ) { index ->
+            val message = messages.getOrNull(index)
+            if (message == null) Box(Modifier.fillMaxSize().clickable(onClick = toggleReading).padding(32.dp), contentAlignment = Alignment.Center) {
+                Text("故事还未落笔。\n写下你的第一句回应。", fontFamily = RoomSerif, fontSize = 18.sp, lineHeight = 32.sp, color = Muted)
+            } else {
+                val text = if (message.status == "running" && generating) live.ifBlank { message.text } else message.text
+                val readable = remember(text, preset.regexScripts, persona?.name, character.name, messages.size, message.edited) {
+                    TavernRegex.apply(text, preset.regexScripts, if (message.role == "user") 1 else 2, true, messages.lastIndex - index, edited = message.edited, macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我"))))
+                }
+                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive)
+            }
+        }
+        AnimatedVisibility(visible = !immersive, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
+        Column {
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp).semantics { contentDescription = "第 ${if (messages.isEmpty()) 0 else pager.currentPage + 1} 页，共 ${messages.size} 页" }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("%02d / %02d".format(if (messages.isEmpty()) 0 else pager.currentPage + 1, messages.size), color = Muted, fontFamily = RoomSerif, fontSize = 11.sp)
+            Box(Modifier.weight(1f).height(48.dp), contentAlignment = Alignment.Center) {
+                LinearProgressIndicator(progress = { if (messages.isEmpty()) 0f else (pager.currentPage + 1f) / messages.size }, modifier = Modifier.fillMaxWidth().padding(end = 33.dp).height(1.dp), color = Color(0xFFA68DBD), trackColor = Mauve.copy(alpha = .12f), drawStopIndicator = {})
+                IconButton(onClick = { scope.launch { pager.animateScrollToPage(messages.lastIndex.coerceAtLeast(0)) } }, enabled = messages.isNotEmpty() && pager.currentPage < messages.lastIndex, modifier = Modifier.align(Alignment.CenterEnd)) {
+                    Glyph("last-page", "回到最后一页", modifier = Modifier.size(22.dp), tint = LocalContentColor.current)
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Mauve.copy(alpha = .18f), thickness = .7.dp)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
+            IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = Mauve.copy(alpha = .75f)) }
+            TextField(value = draft, onValueChange = onDraft, placeholder = { Text("写下这一页的回应…", fontFamily = RoomSerif, fontSize = 14.sp, color = Muted) },
+                modifier = Modifier.weight(1f), maxLines = 5, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 16.sp, color = Ink),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve))
+            IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = generating || (canSend && draft.isNotBlank())) {
+                Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = LocalContentColor.current)
+            }
+        }
+    }
+    }
+    }
+    }
+    if (directory) ModalBottomSheet(onDismissRequest = { directory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("阅读目录", fontFamily = RoomSerif, fontSize = 22.sp, color = Ink)
+            Note("${messages.size} 页 · 每一页，都是故事的一部分")
+            if (messages.isEmpty()) Note("写下第一句回应后，目录会出现在这里。")
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                    Surface(onClick = { directory = false; scope.launch { pager.animateScrollToPage(index.coerceAtMost(messages.lastIndex)) } }, shape = RoundedCornerShape(16.dp), color = if (pager.currentPage == index) Lilac else Color.Transparent, contentColor = Ink) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text("%02d".format(index + 1), fontFamily = RoomSerif, color = Mauve)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(if (message.role == "user") "${persona?.name ?: "你"} · 回应" else "${character.name} · 叙述", fontFamily = RoomSerif, color = Ink)
+                                Text(message.text.replace('\n', ' ').ifBlank { "正在写下故事…" }, fontSize = 12.sp, lineHeight = 20.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false) {
+    val profile = settings.activeReadingProfile()
+    val user = message.role == "user"
+    val accent = if (user) Color(0xFFA57C96) else Color(0xFFA68DBD)
+    val avatar = if (user) persona?.avatarPng.orEmpty() else character.avatarPng
+    val bitmap = remember(avatar) { if (avatar.isBlank()) null else runCatching {
+        val bytes = java.util.Base64.getDecoder().decode(avatar)
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = (maxOf(bounds.outWidth, bounds.outHeight) / 900).coerceAtLeast(1) }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+    }.getOrNull() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (profile.showPortrait) Box(Modifier.testTag("book-avatar-${message.id}").align(androidx.compose.ui.BiasAlignment(if (profile.portraitBySpeaker) { if (user) -1f else 1f } else profile.portraitX * 2f - 1f, profile.portraitY * 2f - 1f)).width(maxWidth * profile.portraitScale).height(maxHeight * (profile.portraitScale * .78f)).graphicsLayer { alpha = profile.portraitAlpha; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            drawRect(Brush.radialGradient(0f to Color.Black, .35f to Color.Black, 1f to Color.Transparent, center = androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .6f), radius = maxOf(size.width, size.height) * .85f), blendMode = BlendMode.DstIn)
+            drawRect(Brush.horizontalGradient(0f to Color.Transparent, .12f to Color.Black, .88f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+            drawRect(Brush.verticalGradient(0f to Color.Transparent, .2f to Color.Black, .9f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }, contentAlignment = Alignment.BottomCenter) {
+            if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            else Text(if (user) persona?.name?.take(1) ?: "你" else character.initials.ifBlank { character.name.take(1) }, fontFamily = RoomSerif, fontSize = 160.sp, color = accent)
+        }
+        Column(Modifier.fillMaxSize().testTag("book-page-${message.id}").padding(start = profile.paddingLeft.dp, end = profile.paddingRight.dp, top = profile.paddingTop.dp, bottom = profile.paddingBottom.dp)) {
+            AnimatedVisibility(visible = !immersive, enter = expandVertically(), exit = shrinkVertically()) {
+            Column(Modifier.clickable(onClick = onReadingTap)) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HorizontalDivider(Modifier.weight(1f), color = accent.copy(alpha = .25f), thickness = .5.dp)
+                Text("✦", color = accent.copy(alpha = .65f), fontSize = 12.sp)
+                Text("故事正文", fontFamily = RoomSerif, color = Muted, fontSize = 13.sp)
+                Text("✦", color = accent.copy(alpha = .65f), fontSize = 12.sp)
+                HorizontalDivider(Modifier.weight(1f), color = accent.copy(alpha = .25f), thickness = .5.dp)
+            }
+            Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.width(2.dp).height(18.dp).background(accent))
+                Text(if (user) "${persona?.name ?: "你"} · 回应" else "${character.name} · 叙述", color = accent, fontFamily = RoomSerif, fontSize = 15.sp)
+            }
+            }
+            }
+            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap)
+
+            if (!user && !immersive) {
+                val choices = remember(raw) { Regex("<w2g>([\\s\\S]*?)</w2g>").find(raw)?.groupValues?.get(1)?.lines()?.map(String::trim)?.filter(String::isNotBlank).orEmpty() }
+                if (choices.isNotEmpty()) {
+                    var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
+                    TextButton(onClick = { expanded = !expanded }) { Glyph("sliders"); Spacer(Modifier.width(8.dp)); Text(if (expanded) "收起行动选项" else "行动选项 · ${choices.size}") }
+                    if (expanded) choices.forEach { choice -> OutlinedButton(onClick = { onChoice(choice.replace(Regex("^[A-Z][：:]\\s*"), "")) }, modifier = Modifier.fillMaxWidth()) { Text(choice) } }
+                }
+            }
+            if (message.status == "partial" && !immersive) Text("生成已中断 · 内容已保留", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp))
+        }
+    }
+}

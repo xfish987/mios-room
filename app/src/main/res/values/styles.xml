@@ -1,1 +1,10 @@
-<resources><style name="Theme.Mio" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:windowLightStatusBar">true</item><item name="android:windowActionModeOverlay">true</item><item name="android:colorAccent">#82718E</item><item name="android:windowBackground">#F7F4F1</item></style></resources>
+<resources>
+    <style name="Base.Theme.Mio" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#50335F</item>
+        <item name="android:windowBackground">#F7F4FF</item>
+    </style>
+    <style name="Theme.Mio" parent="Base.Theme.Mio" />
+</resources>

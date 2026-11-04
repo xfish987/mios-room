@@ -17,9 +17,12 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     val runningStory = MutableStateFlow<String?>(null)
     val liveText = MutableStateFlow("")
     val memoryBusy = MutableStateFlow(false)
+    val memoryJobStory = MutableStateFlow<String?>(null)
+    val summaryKeySaved = MutableStateFlow(false)
+    private val memoryRunner = LongMemoryRunner({ store.data.first() }, { change -> store.update(change) }, { store.settings.first() }, { name -> store.secret(name) }, { runningStory.value != null })
     val keyStatus = MutableStateFlow(false to false)
     private var stopped = false
-    init { action { store.initialize(); val config = store.settings.first(); keyStatus.value = (store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()); ready.value = true } }
+    init { action { store.initialize(); val config = store.settings.first(); keyStatus.value = (store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()); summaryKeySaved.value = store.secret("summary").isNotBlank(); ready.value = true } }
     fun action(block: suspend () -> Unit) { viewModelScope.launch { try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { notice.value = e.message ?: "操作失败，请重试" } } }
     val modelsBusy = MutableStateFlow(false)
     val modelChoices = MutableStateFlow<List<String>>(emptyList())
@@ -49,7 +52,9 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun importCharacter(bytes: ByteArray) = action { val c = withContext(Dispatchers.Default) { CharacterCards.read(bytes) }; store.update { it.copy(characters = it.characters + c) }; notice.value = "已导入角色卡：${c.name}" }
     fun clearNotice() { notice.value = "" }
-    fun saveCharacter(value: Character) = action { require(value.name.isNotBlank()); store.update { it.copy(characters = it.characters.filterNot { c -> c.id == value.id } + value) } }
+    fun updateData(transform: (AppData) -> AppData) = action { store.update(transform) }
+    fun saveCharacter(value: Character) = action { require(value.name.isNotBlank()); store.update { it.copy(characters = if (it.characters.any { c -> c.id == value.id }) it.characters.map { c -> if (c.id == value.id) value else c } else it.characters + value) } }
+    fun deleteCharacters(ids: Set<String>) = action { require(data.value.stories.none { it.characterId in ids }) { "请先处理这些角色关联的故事后再删除角色" }; store.update { it.copy(characters = it.characters.filterNot { c -> c.id in ids }, characterOrder = it.characterOrder.filterNot { it in ids }) } }
     fun savePersona(value: Persona) = action { require(value.name.isNotBlank()); store.update { it.copy(personas = it.personas.filterNot { p -> p.id == value.id } + value) } }
     fun savePreset(value: Preset) = action { require(value.name.isNotBlank()); store.update { it.copy(presets = it.presets.filterNot { p -> p.id == value.id } + value) }; notice.value = "预设已保存" }
     fun importPreset(raw: String) = action {
@@ -64,11 +69,11 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     fun newStory(character: Character, template: Story? = null, open: (String) -> Unit) = action {
         var count = data.value.stories.count { it.characterId == character.id } + 1
         while (data.value.stories.any { it.characterId == character.id && it.title == "与 ${character.name} 的故事 · $count" }) count++
-        val story = Story(characterId = character.id, title = "与 ${character.name} 的故事 · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = template?.presetId ?: data.value.presets.first().id, options = template?.options ?: emptyMap(), messages = if (character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting)), lastOpened = System.currentTimeMillis())
+        val story = Story(characterId = character.id, title = "与 ${character.name} 的故事 · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = template?.presetId ?: data.value.presets.first().id, options = template?.options ?: emptyMap(), messages = if (character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis())
         store.update { it.copy(stories = it.stories + story) }; open(story.id)
     }
     fun updateStory(id: String, block: (Story) -> Story) = action { store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) block(it) else it }) } }
-    fun deleteStory(id: String, done: () -> Unit = {}) = action { require(runningStory.value != id) { "请先停止生成" }; store.update { it.copy(stories = it.stories.filterNot { s -> s.id == id }, memories = it.memories.filterNot { m -> m.storyId == id }) }; done() }
+    fun deleteStory(id: String, done: () -> Unit = {}) = action { require(runningStory.value != id) { "请先停止生成" }; store.update { it.copy(stories = it.stories.filterNot { s -> s.id == id }, memories = it.memories.filterNot { m -> m.storyId == id }, memorySegments = it.memorySegments.filterNot { m -> m.storyId == id }, memoryRuns = it.memoryRuns.filterNot { m -> m.storyId == id }) }; done() }
     fun saveSettings(value: Settings, chatKey: String?, embeddingKey: String?) = action {
         require(value.baseUrl.startsWith("https://") && value.embeddingUrl.startsWith("https://")) { "API 地址必须使用 HTTPS" }
         require(value.embeddingModel.isNotBlank()) { "请填写向量模型名称" }
@@ -80,13 +85,34 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         keyStatus.value = store.secret("channel_${settings.value.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()
         notice.value = "设置已保存到本机"
     }
-    fun stop() { stopped = true; client.stop() }
+    fun stop() { stopped = true; client.stop(); memoryRunner.cancelQuery() }
+    fun saveHomeHero(hero: HomeHeroPreferences) = action {
+        require(hero.title.isNotBlank() && hero.title.length <= 120 && hero.subtitle.length <= 120)
+        store.updateSettings { it.copy(homeHero = hero) }
+        notice.value = "首页横幅已保存"
+    }
+    fun saveReadingProfile(profile: ReadingProfile, activate: Boolean = true) = action {
+        store.updateSettings { it.withReadingProfile(profile, activate) }
+        notice.value = if (activate) "阅读方案已保存并启用" else "阅读方案已保存"
+    }
+    fun activateReadingProfile(id: String) = action { store.updateSettings { it.activateReadingProfile(id) } }
+    fun deleteReadingProfile(id: String) = action { store.updateSettings { it.withoutReadingProfile(id) }; notice.value = "阅读方案已删除" }
+    fun addReadingBackground(background: ReadingBackground) = action {
+        store.updateSettings { it.copy(readingBackgrounds = it.readingBackgrounds + background) }
+    }
+    fun addReadingFont(font: ReadingFont) = action {
+        store.updateSettings { it.copy(readingFonts = it.readingFonts + font) }
+    }
     fun send(id: String, text: String, regenerate: Boolean = false) {
         if (runningStory.value != null) return
         runningStory.value = id; liveText.value = ""; stopped = false
         action {
             var outputId: String? = null
             var output = ""
+            var runId: String? = null
+            var completed = false
+            val started = System.nanoTime()
+            suspend fun runUpdate(change: (MemoryRun) -> MemoryRun) { store.update { d -> d.copy(memoryRuns = d.memoryRuns.map { if (it.id == runId) change(it) else it }) } }
             try {
                 val config = settings.value
                 val key = store.secret("channel_${config.activeChannelId}")
@@ -98,81 +124,128 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                     val lastUserIndex = story.messages.indexOfLast { it.role == "user" }
                     val removed = story.messages.drop(lastUserIndex + 1).map { it.id }.toSet()
                     story = story.copy(messages = story.messages.take(lastUserIndex + 1))
-                    store.update { it.copy(memories = it.memories.filterNot { m -> m.sourceIds.any { source -> source in removed } }) }
+                    store.update { data -> removed.fold(data) { current, messageId -> LongMemory.invalidate(current, id, messageId) } }
                 } else {
                     require(text.isNotBlank()) { "请先输入内容" }
-                    story = story.copy(messages = story.messages + Message(role = "user", text = text.trim()), draft = "")
+                    story = story.copy(messages = story.messages + Message(role = "user", text = text.trim(), sequence = LongMemory.nextSequence(story), speakerName = data.value.personas.find { it.id == story.personaId }?.name ?: "我"), draft = "")
                 }
+                // Publish the user's page before retrieval or generation begins.
+                story = story.copy(updated = System.currentTimeMillis())
+                val submitted = story
+                store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) submitted else it }) }
                 val character = data.value.characters.first { it.id == story.characterId }
                 val persona = data.value.personas.find { it.id == story.personaId } ?: data.value.personas.first()
                 val preset = data.value.presets.find { it.id == story.presetId } ?: data.value.presets.first()
                 val query = story.messages.lastOrNull { it.role == "user" }?.text.orEmpty()
+                val enabled = story.memoryEnabled ?: config.memoryEnabled
+                val run = MemoryRun(storyId = id, messageId = story.messages.lastOrNull { it.role == "user" }?.id.orEmpty(), mode = if (enabled) "preparing" else "off")
+                runId = run.id
+                store.update { d -> d.copy(memoryRuns = d.memoryRuns.filterNot { it.storyId == id } + (d.memoryRuns.filter { it.storyId == id } + run).takeLast(20)) }
                 var selected = emptyList<Memory>()
-                if (config.memoryEnabled) {
-                    val memories = data.value.memories.filter { it.storyId == id }
-                    var vector = emptyList<Float>()
-                    if (memories.any { it.fingerprint == config.fingerprint() && it.vector.isNotEmpty() }) {
-                        try { vector = client.embedding(config, store.secret("embedding"), query, forQuery = true) }
-                        catch (e: Exception) { notice.value = "向量检索不可用，本次使用本地关键词记忆。" }
-                    }
-                    selected = MemoryRanking.rank(memories, query, vector, config.fingerprint(), config.recallCount)
+                if (enabled) {
+                    memoryRunner.archive(id, force = false)
+                    val retrievalStart = System.nanoTime()
+                    val (recall, mode) = try { memoryRunner.retrieve(id, query, if (regenerate) LongMemory.nextSequence(story) else Long.MAX_VALUE) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { LongMemory.recall(store.data.first(), id, query, emptyList(), config.fingerprint(), config.memoryTokenBudget, if (regenerate) LongMemory.nextSequence(story) else Long.MAX_VALUE) to "keyword-unavailable" }
+                    selected = recall.memories
+                    runUpdate { it.copy(mode = mode, recall = recall.hits, memoryTokens = recall.tokens, retrievalMs = (System.nanoTime() - retrievalStart) / 1_000_000) }
                 }
                 if (stopped) return@action
                 val turns = PromptEngine.build(character, persona, preset, story, config, selected)
-                val response = Message(role = "assistant", text = "", status = "running")
+                val response = Message(role = "assistant", text = "", status = "running", sequence = LongMemory.nextSequence(story), speakerName = character.name)
                 outputId = response.id
                 val saved = story.copy(messages = story.messages + response, updated = System.currentTimeMillis())
                 store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) saved else it }) }
+                runUpdate { it.copy(promptChars = turns.sumOf { turn -> turn.content.length }) }
+                var firstToken = true
                 var lastPersist = 0L
                 client.chat(config, key, turns) { content ->
+                    if (firstToken) { firstToken = false; runUpdate { it.copy(firstTokenMs = (System.nanoTime() - started) / 1_000_000) } }
                     output = content; liveText.value = content
                     if (System.currentTimeMillis() - lastPersist > 600) {
                         persistReply(id, response.id, content, "running"); lastPersist = System.currentTimeMillis()
                     }
                 }
                 persistReply(id, response.id, output, "complete")
+                completed = true
             } catch (e: Exception) {
                 outputId?.let { persistReply(id, it, output, if (output.isBlank()) "error" else "partial") }
                 notice.value = if (stopped) "已停止，接收到的内容已保存" else (e.message ?: "连接中断，已保留接收到的内容")
-            } finally { runningStory.value = null; liveText.value = "" }
+            } finally {
+                runUpdate { it.copy(status = if (completed) "complete" else if (stopped) "stopped" else "failed", totalMs = (System.nanoTime() - started) / 1_000_000) }
+                runningStory.value = null; liveText.value = ""
+                val current = data.value.stories.find { it.id == id }
+                if (completed && (current?.memoryEnabled ?: settings.value.memoryEnabled) && settings.value.memoryAutoOrganize) organizeMemory(id, force = false)
+            }
         }
     }
     private suspend fun persistReply(storyId: String, messageId: String, text: String, status: String) = store.update { data -> data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else s.copy(messages = s.messages.map { if (it.id == messageId) it.copy(text = text, status = status) else it }) }) }
     fun editMessage(storyId: String, message: Message, text: String?) = action {
         require(runningStory.value != storyId) { "请先停止生成" }
-        store.update { d -> d.copy(stories = d.stories.map { s -> if (s.id != storyId) s else s.copy(messages = if (text == null) s.messages.filterNot { it.id == message.id } else s.messages.map { if (it.id == message.id) it.copy(text = text, status = "complete", edited = true) else it }) }, memories = d.memories.filterNot { message.id in it.sourceIds }) }
-    }
-    fun remember(storyId: String, message: Message) = action { require(message.text.isNotBlank()); store.update { it.copy(memories = it.memories + Memory(storyId = storyId, content = message.text, sourceIds = listOf(message.id))) }; notice.value = "已存为本地记忆，可在故事设置中管理" }
-    fun saveMemory(memory: Memory) = action { store.update { it.copy(memories = it.memories.filterNot { m -> m.id == memory.id } + memory.copy(vector = emptyList(), fingerprint = "")) } }
-    fun deleteMemory(id: String) = action { store.update { it.copy(memories = it.memories.filterNot { m -> m.id == id }) } }
-    fun indexMemories(storyId: String) {
-        if (memoryBusy.value) return
-        memoryBusy.value = true
-        action {
-            try {
-                val config = settings.value; val key = store.secret("embedding")
-                require(key.isNotBlank()) { "请先保存向量 API Key" }
-                for (memory in data.value.memories.filter { it.storyId == storyId && (it.vector.isEmpty() || it.fingerprint != config.fingerprint()) }) {
-                    val vector = client.embedding(config, key, memory.content)
-                    store.update { d -> d.copy(memories = d.memories.map { if (it.id == memory.id && it.content == memory.content) it.copy(vector = vector, fingerprint = config.fingerprint()) else it }) }
-                }
-                notice.value = "记忆向量已保存到本机"
-            } finally { memoryBusy.value = false }
+        store.update { data ->
+            val changed = data.copy(stories = data.stories.map { story -> if (story.id != storyId) story else story.copy(messages = if (text == null) story.messages.filterNot { it.id == message.id } else story.messages.map { if (it.id == message.id) it.copy(text = text, status = "complete", edited = true) else it }) })
+            LongMemory.invalidate(changed, storyId, message.id)
         }
     }
+    fun remember(storyId: String, message: Message) = action {
+        require(message.text.isNotBlank())
+        store.update { data -> val story = data.stories.first { it.id == storyId }; val source = LongMemory.source(message, story.messages.indexOfFirst { it.id == message.id }); data.copy(memories = data.memories + Memory(storyId = storyId, content = message.text, sourceIds = listOf(message.id), sources = listOf(source))) }
+        notice.value = "已存为本地记忆"
+    }
+    fun saveMemory(memory: Memory) = action {
+        store.update { data -> if (data.memories.any { it.id == memory.id }) LongMemory.revise(data, memory) else { require(memory.content.isNotBlank() && data.stories.any { it.id == memory.storyId }); data.copy(memories = data.memories + memory.copy(kind = "manual", manual = true, vector = emptyList(), fingerprint = "", vectorHash = "")) } }
+    }
+    fun deleteMemory(id: String) = action { store.update { it.copy(memories = it.memories.filterNot { m -> m.id == id }) } }
+    fun setStoryMemory(id: String, enabled: Boolean) { if (!enabled && memoryJobStory.value == id) memoryRunner.pause(); updateStory(id) { it.copy(memoryEnabled = enabled) } }
+    fun archiveMemory(id: String) = action { memoryRunner.archive(id); notice.value = "已无损归档到本机，未调用 API" }
+    fun pauseMemory() { memoryRunner.pause(); notice.value = "正在暂停整理，已有结果和原文会保留" }
+    fun organizeMemory(id: String, force: Boolean = true, retry: Boolean = false) {
+        if (memoryBusy.value) return
+        memoryBusy.value = true; memoryJobStory.value = id
+        action { try {
+            memoryRunner.organize(id, force, retry)
+            val failed = store.data.first().memorySegments.count { it.storyId == id && it.status == "error" }
+            notice.value = if (failed > 0) "已有结果已保存，$failed 个任务等待重试" else "记忆整理已保存到本机"
+        } finally { memoryBusy.value = false; memoryJobStory.value = null } }
+    }
+    fun indexMemories(storyId: String) {
+        if (memoryBusy.value) return
+        memoryBusy.value = true; memoryJobStory.value = storyId
+        action { try { require(store.secret("embedding").isNotBlank()) { "请先保存向量模型密钥" }; memoryRunner.rebuildIndex(storyId); notice.value = "当前模型空间的向量已补齐" } finally { memoryBusy.value = false; memoryJobStory.value = null } }
+    }
+    fun saveLongMemorySettings(value: Settings, embeddingKey: String?, summaryKey: String?, done: () -> Unit) = action {
+        val previous = store.settings.first()
+        fun validUrl(url: String): Boolean = runCatching { val uri = java.net.URI(url); uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null }.getOrDefault(false)
+        require(validUrl(value.embeddingUrl) && validUrl(value.summaryUrl)) { "模型地址必须是有效 HTTPS 地址，不包含密钥或查询参数" }
+        require(value.embeddingModel.isNotBlank() && value.dimensions in 32..8192 && value.memoryChunkChars in 800..4000 && value.memoryTokenBudget in 512..8000 && value.memoryRetrievalTimeoutMs in 100..1500) { "记忆参数超出范围" }
+        if (java.net.URI(value.embeddingUrl).host == "open.bigmodel.cn") require(value.dimensions in 256..2048) { "智谱向量维度需为 256–2048" }
+        if (previous.embeddingUrl != value.embeddingUrl && store.secret("embedding").isNotBlank()) require(embeddingKey != null) { "更换向量服务时请重新填写或清除旧密钥" }
+        if (!value.summaryUseChatModel) {
+            require(value.summaryModel.isNotBlank()) { "请填写独立总结模型名称" }
+            if (previous.summaryUrl != value.summaryUrl && store.secret("summary").isNotBlank()) require(summaryKey != null) { "更换总结服务时请重新填写或清除旧密钥" }
+        }
+        embeddingKey?.let { store.setSecret("embedding", it.trim()) }; summaryKey?.let { store.setSecret("summary", it.trim()) }
+        store.updateSettings { it.copy(memoryEnabled = value.memoryEnabled, memoryAutoOrganize = value.memoryAutoOrganize, embeddingUrl = value.embeddingUrl, embeddingModel = value.embeddingModel, dimensions = value.dimensions, embeddingSendDimensions = value.embeddingSendDimensions, memoryChunkChars = value.memoryChunkChars, memoryRetrievalTimeoutMs = value.memoryRetrievalTimeoutMs, memoryTokenBudget = value.memoryTokenBudget, summaryUseChatModel = value.summaryUseChatModel, summaryUrl = value.summaryUrl, summaryModel = value.summaryModel) }
+        summaryKeySaved.value = store.secret("summary").isNotBlank()
+        keyStatus.value = keyStatus.value.first to store.secret("embedding").isNotBlank()
+        notice.value = "记忆模型设置已保存到本机"; done()
+    }
+
     fun testConnection() {
         if (runningStory.value != null) return
         runningStory.value = "test"
         action { try { client.chat(settings.value.copy(maxTokens = 64), store.secret("channel_${settings.value.activeChannelId}"), listOf(ChatTurn("user", "Reply OK."))) {}; notice.value = "连接成功，模型已返回正文" } finally { runningStory.value = null } }
     }
-    fun exportData() = codec.encodeToString(data.value)
-    fun restore(raw: String) = action {
+    suspend fun exportData(output: java.io.OutputStream) = store.exportBackup(output)
+    fun restore(file: java.io.File) = action {
         require(runningStory.value == null && !memoryBusy.value) { "请等待当前 API 操作结束" }
-        require(raw.length <= 20_000_000) { "备份超过 20 MB" }
-        val incoming = codec.decodeFromString<AppData>(raw)
-        require(incoming.version == 1 && incoming.personas.isNotEmpty() && incoming.presets.isNotEmpty()) { "不支持的备份格式" }
-        require(incoming.stories.all { s -> incoming.characters.any { it.id == s.characterId } }) { "备份中的角色引用不完整" }
-        store.update { incoming }; notice.value = "本地备份已恢复；API 密钥保持不变"
+        val incoming = withContext(Dispatchers.IO) { file.inputStream().use { BackupArchive.read(it, getApplication<Application>().cacheDir) } }
+        try { withContext(Dispatchers.IO) { store.restoreBackup(incoming) } } finally { incoming.close(); file.delete() }
+        val config = store.settings.first()
+        keyStatus.value = store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()
+        notice.value = "角色、图片、会话与记忆已恢复" + if (incoming.settings != null) "，外观和字体已恢复；API 密钥保持本机原值" else "；旧格式不含外观设置，已保留本机设置与密钥"
+
     }
-    override fun onCleared() { client.stop(); super.onCleared() }
+    override fun onCleared() { client.stop(); memoryRunner.close(); super.onCleared() }
 }

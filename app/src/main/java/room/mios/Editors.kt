@@ -26,9 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     var discard by remember { mutableStateOf(false) }
     fun close() { if (dirty) discard = true else onClose() }
     Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        RoomBackdrop {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = { close() }) { Glyph("back", "返回") }; Text(title, modifier = Modifier.weight(1f), fontSize = 21.sp, fontFamily = FontFamily.Serif); TextButton(enabled = canSave, onClick = onSave) { Text("保存") } }
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = { close() }) { Glyph("back", "返回") }; Text(title, modifier = Modifier.weight(1f), fontSize = 21.sp, fontFamily = RoomSerif); TextButton(enabled = canSave, onClick = onSave) { Text("保存") } }
                 tabs()
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
             }
@@ -74,6 +74,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 }
 
 @Composable fun SettingsEditor(section: String, original: Settings, vm: MioViewModel, onBack: () -> Unit) {
+    if (section == "reading") { ReadingAppearanceScreen(original, vm, onBack); return }
+    if (section == "memory") { LongMemoryModelEditor(original, vm, onBack); return }
     var value by remember(section) { mutableStateOf(original) }
     var embeddingKey by remember { mutableStateOf("") }
     var clearEmbedding by remember { mutableStateOf(false) }
@@ -107,7 +109,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
             else -> {
                 item { Text("字号  ${value.fontSize.toInt()}"); Slider(value = value.fontSize, onValueChange = { value = value.copy(fontSize = it) }, valueRange = 14f..28f, steps = 13) }
                 item { Text("行距  ${"%.2f".format(value.lineHeight)}"); Slider(value = value.lineHeight, onValueChange = { value = value.copy(lineHeight = it) }, valueRange = 1.4f..2.3f) }
-                item { Surface(shape = RoundedCornerShape(24.dp)) { Text("窗外的雨停了。\n\n“慢慢来，”Mio 说，“故事才刚刚开始。”", modifier = Modifier.padding(24.dp), fontFamily = FontFamily.Serif, fontSize = value.fontSize.sp, lineHeight = (value.fontSize * value.lineHeight).sp) } }
+                item { Surface(shape = RoundedCornerShape(24.dp)) { Text("窗外的雨停了。\n\n“慢慢来，”Mio 说，“故事才刚刚开始。”", modifier = Modifier.padding(24.dp), fontFamily = RoomSerif, fontSize = value.fontSize.sp, lineHeight = (value.fontSize * value.lineHeight).sp) } }
             }
         }
         item { Button(onClick = { vm.saveSettings(value, null, if (clearEmbedding) "" else embeddingKey.takeIf { it.isNotBlank() }); embeddingKey = ""; clearEmbedding = false }, modifier = Modifier.fillMaxWidth()) { Text("保存设置") } }
@@ -120,14 +122,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     var editingMemory by remember { mutableStateOf<Memory?>(null) }
     val busy by vm.memoryBusy.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
-    val memories = data.memories.filter { it.storyId == story.id }
+    val memories = data.memories.filter { it.storyId == story.id && it.kind == "manual" && it.valid }
     Page("故事设置", story.title, onBack) {
         item { Text("用户角色", fontSize = 14.sp, color = Muted) }
         items(data.personas) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(personaId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.personaId == p.id, onClick = { vm.updateStory(story.id) { it.copy(personaId = p.id) } }); Text(p.name) } }
         item { Text("提示词预设", fontSize = 14.sp, color = Muted) }
         items(data.presets) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id) } }); Text(p.name, modifier = Modifier.weight(1f)) } }
         item { Row(verticalAlignment = Alignment.CenterVertically) { Text("置顶故事", modifier = Modifier.weight(1f)); Switch(checked = story.pinned, onCheckedChange = { value -> vm.updateStory(story.id) { it.copy(pinned = value) } }) } }
-        item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = FontFamily.Serif, fontSize = 23.sp); Note("${memories.size} 条本地记忆。编辑或删除来源消息，会同步移除关联记忆。") }
+        item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = RoomSerif, fontSize = 23.sp); Note("${memories.size} 条本地记忆。编辑或删除来源消息，会同步移除关联记忆。") }
         item { OutlinedButton(onClick = { editingMemory = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth()) { Text("新增记忆") } }
         items(memories, key = { it.id }) { m -> Surface(shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(16.dp)) { Text(m.content, fontSize = 15.sp); Note(if (m.sourceIds.isEmpty()) "手动记忆" else "来自 ${m.sourceIds.size} 条消息"); Row(verticalAlignment = Alignment.CenterVertically) { Text(if (m.vector.isEmpty()) "尚未生成向量" else "已生成向量", fontSize = 12.sp, color = Muted, modifier = Modifier.weight(1f)); IconButton(onClick = { editingMemory = m }) { Glyph("edit", "编辑记忆") }; IconButton(onClick = { vm.deleteMemory(m.id) }) { Glyph("delete", "删除记忆") } } } } }
         item { OutlinedButton(onClick = { vm.indexMemories(story.id) }, enabled = memories.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在调用向量 API…" else "调用 API 生成 / 更新向量") }; Note("只有点击按钮才生成索引。开启长期记忆后，发送聊天会调用向量 API 检索；接口失败时使用本地关键词召回。") }

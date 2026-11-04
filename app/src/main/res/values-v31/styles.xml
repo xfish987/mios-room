@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Mio" parent="Base.Theme.Mio">
+        <item name="android:windowSplashScreenBackground">#F7F4FF</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_empty</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+</resources>

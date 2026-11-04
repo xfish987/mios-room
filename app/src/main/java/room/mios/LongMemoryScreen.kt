@@ -1,0 +1,183 @@
+package room.mios
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private val memoryKinds = linkedMapOf("overview" to "概览", "chapter" to "章节", "summary" to "片段", "event" to "事件", "fact" to "事实与说法", "raw" to "归档原文", "manual" to "手动", "recall" to "本次召回", "jobs" to "任务")
+private fun memoryKind(kind: String) = memoryKinds[kind] ?: kind
+private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "running" to "正在整理", "complete" to "已完成", "error" to "等待重试", "stale" to "来源已失效", "interrupted" to "已中断", "failed" to "失败", "stopped" to "已停止")[status] ?: status
+
+@Composable fun LongMemoryScreen(story: Story, data: AppData, config: Settings, vm: MioViewModel, onClose: () -> Unit, onJump: (String) -> Unit) {
+    var tab by rememberSaveable(story.id) { mutableStateOf("overview") }
+    var query by rememberSaveable(story.id) { mutableStateOf("") }
+    var showInvalid by rememberSaveable(story.id) { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Memory?>(null) }
+    var source by remember { mutableStateOf<Memory?>(null) }
+    var model by remember { mutableStateOf(false) }
+    val busy by vm.memoryBusy.collectAsStateWithLifecycle()
+    val jobStory by vm.memoryJobStory.collectAsStateWithLifecycle()
+    val running by vm.runningStory.collectAsStateWithLifecycle()
+    val notice by vm.notice.collectAsStateWithLifecycle()
+    val enabled = story.memoryEnabled ?: config.memoryEnabled
+    val segments = data.memorySegments.filter { it.storyId == story.id }.sortedBy { it.ordinal }
+    val memories = data.memories.filter { it.storyId == story.id }
+    val runs = data.memoryRuns.filter { it.storyId == story.id }.sortedByDescending { it.created }
+    val archived = segments.filter { it.status != "stale" }.flatMap { it.sources }.distinctBy { it.id }.size
+    val summarized = segments.filter { it.status == "complete" }.flatMap { it.sources }.distinctBy { it.id }.size
+    val queued = segments.count { it.status == "pending" || it.status == "running" }
+    val failed = segments.count { it.status == "error" || (it.status == "pending" && it.attempts >= 5) }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) {
+            Page("记忆管理", story.title, onClose, actions = { IconButton(onClick = { model = true }) { Glyph("settings", "记忆模型设置") } }) {
+                item {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        memoryKinds.forEach { (key, name) -> FilterChip(selected = tab == key, onClick = { tab = key }, label = { Text(name) }) }
+                    }
+                    if (notice.isNotBlank()) Text(notice, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                }
+                if (tab == "overview") {
+                    item { ToggleRow("为这段故事启用长期记忆", enabled) { vm.setStoryMemory(story.id, it) } }
+                    item {
+                        Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("已归档 $archived / ${story.messages.size} 条原文", color = Ink)
+                                Text("已总结 $summarized 条 · $queued 个待处理任务 · $failed 个待重试", color = Muted, fontSize = 13.sp)
+                                Text("当前模型空间：${memories.count { it.valid && !it.disabled && it.vector.isNotEmpty() && it.fingerprint == config.fingerprint() && it.vectorHash == LongMemory.contentHash(it) }} 条向量", color = Muted, fontSize = 13.sp)
+                                LinearProgressIndicator(progress = { if (story.messages.isEmpty()) 0f else summarized.toFloat() / story.messages.size }, modifier = Modifier.fillMaxWidth().height(2.dp), color = Mauve, trackColor = Lilac)
+                            }
+                        }
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { vm.archiveMemory(story.id) }, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("仅本地归档") }
+                            OutlinedButton(onClick = { vm.organizeMemory(story.id) }, enabled = enabled && !busy && running == null, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("归档并整理 · AI") }
+                        }
+                        if (busy) {
+                            Text(if (jobStory == story.id) "正在整理这段故事…" else "另一段故事正在整理…", color = Muted, fontSize = 13.sp)
+                            if (jobStory == story.id) TextButton(onClick = vm::pauseMemory) { Text("暂停整理") }
+                        }
+                        if (failed > 0) TextButton(onClick = { vm.organizeMemory(story.id, retry = true) }, enabled = enabled && !busy && running == null) { Text("重试失败任务") }
+                        TextButton(onClick = { vm.indexMemories(story.id) }, enabled = enabled && !busy && running == null && memories.any { it.valid && !it.disabled }) { Text("补齐向量 · 调用 API") }
+                        Note("原文先保留在本机，整理失败可以重试。最近 6 条留作当前上下文；总结、事实与章节均关联原文，编辑来源后会失效。启动时不自动调用 API，待处理任务在明确整理或后续发送时继续。")
+                    }
+                    item { OutlinedButton(onClick = { editing = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Glyph("plus"); Spacer(Modifier.width(8.dp)); Text("新增手动记忆") } }
+                }
+                if (tab !in setOf("recall", "jobs")) {
+                    item { Field("搜索记忆", query, { query = it }); ToggleRow("显示失效记录", showInvalid) { showInvalid = it } }
+                    val filtered = memories.filter { (showInvalid || it.valid) && (if (tab == "overview") it.kind in setOf("summary", "manual") else it.kind == tab) && (query.isBlank() || (it.title + it.content + it.subject + it.predicate).contains(query, true)) }
+                    if (filtered.isEmpty()) item { Note("这里还没有对应的记忆。可以先归档原文，再整理较早的故事；也可以长按正文存为手动记忆。") }
+                    items(filtered.sortedByDescending { it.created }, key = { it.id }) { memory ->
+                        Surface(color = if (memory.valid) Color(0x99FFF9FF) else Lilac.copy(alpha = .4f), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${memoryKind(memory.kind)}${if (memory.pinned) " · 置顶" else ""}${if (memory.manual) " · 已修订" else ""}${if (!memory.valid) " · 来源失效" else if (memory.disabled) " · 已停用" else ""}", color = Muted, fontSize = 12.sp)
+                                Text(memory.title, fontFamily = RoomSerif, color = Ink, fontSize = 18.sp)
+                                var expanded by rememberSaveable(memory.id) { mutableStateOf(false) }
+                                Text(memory.content, fontFamily = RoomSerif, color = Ink, fontSize = 15.sp, lineHeight = 25.sp, maxLines = if (expanded) Int.MAX_VALUE else 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                if (memory.content.length > 160) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文") }
+                                if (memory.kind == "fact") {
+                                    Text("${mapOf("event" to "已发生事件", "statement" to "人物说法", "promise" to "约定", "state" to "当时状态")[memory.factType] ?: "事实记录"} · ${if (memory.verifiedEvidence) "逐字证据已核对" else "用户记录"}", color = Mauve, fontSize = 12.sp)
+                                    Text("“${memory.evidence}”", color = Muted, fontSize = 13.sp, lineHeight = 22.sp)
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { source = memory }, enabled = memory.sourceIds.isNotEmpty()) { Text("来源") }
+                                    TextButton(onClick = { vm.saveMemory(memory.copy(pinned = !memory.pinned)) }, enabled = memory.valid) { Text(if (memory.pinned) "取消置顶" else "置顶") }
+                                    TextButton(onClick = { vm.saveMemory(memory.copy(disabled = !memory.disabled)) }, enabled = memory.valid) { Text(if (memory.disabled) "启用" else "停用") }
+                                    IconButton(onClick = { editing = memory }, enabled = memory.valid) { Glyph("edit", "编辑记忆") }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (tab == "jobs") {
+                    if (segments.isEmpty()) item { Note("还没有归档任务。归档原文后，任务会保存在本机，失败或中断可以继续。") }
+                    items(segments, key = { it.id }) { segment ->
+                        Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("对话 ${segment.ordinal} 起 · ${taskStatus(segment.status)}", color = Ink)
+                                Text("${segment.sources.size} 条来源 · ${segment.rawText.length} 字符 · 已尝试 ${segment.attempts} 次", fontSize = 12.sp, color = Muted)
+                                if (segment.rejectedFacts > 0) Text("${segment.rejectedFacts} 条事实未通过逐字证据校验，未纳入召回", color = Muted, fontSize = 12.sp)
+                                if (segment.error.isNotBlank()) Text(segment.error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                TextButton(onClick = { source = Memory(storyId = story.id, content = segment.rawText, title = "任务原文", sourceIds = segment.sources.map { it.id }, sources = segment.sources) }) { Text("查看来源") }
+                            }
+                        }
+                    }
+                }
+                if (tab == "recall") {
+                    if (runs.isEmpty()) item { Note("发送消息后，这里会显示本次召回和耗时；未启用记忆时也会如实记录关闭状态。") }
+                    items(runs.take(20), key = { it.id }) { run ->
+                        var expanded by rememberSaveable(run.id) { mutableStateOf(false) }
+                        Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${mapOf("off" to "记忆关闭", "keyword" to "本地关键词", "hybrid" to "关键词＋向量", "hybrid-cache" to "混合召回 · 查询缓存", "keyword-timeout" to "向量超时 · 关键词回退", "keyword-unavailable" to "记忆暂不可用 · 当前上下文")[run.mode] ?: run.mode} · ${taskStatus(run.status)}", color = Ink)
+                                Text("召回 ${run.recall.size} 条 · 记忆预算 ${run.memoryTokens} · 提示词 ${run.promptChars} 字符", color = Muted, fontSize = 12.sp)
+                                Text("检索 ${run.retrievalMs} ms · 首字 ${run.firstTokenMs?.let { "$it ms" } ?: "—"} · 总计 ${run.totalMs} ms", color = Muted, fontSize = 12.sp)
+                                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起召回条目" else "查看召回条目") }
+                                if (expanded) run.recall.forEach { hit ->
+                                    HorizontalDivider(color = Lilac)
+                                    Text("${memoryKind(hit.kind)} · ${hit.title}", color = Ink)
+                                    Text(hit.content, fontSize = 13.sp, lineHeight = 22.sp, color = Muted)
+                                    TextButton(onClick = { source = data.memories.find { it.id == hit.id } ?: Memory(id = hit.id, storyId = story.id, title = hit.title, content = hit.content, sourceIds = hit.sourceIds) }) { Text("查看原文来源") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } }
+        BackHandler(onBack = onClose)
+    }
+    editing?.let { memory ->
+        var value by remember(memory.id) { mutableStateOf(memory) }
+        EditorShell("编辑记忆", value != memory, { editing = null }, { vm.saveMemory(value); editing = null }, value.content.isNotBlank()) {
+            Field("记忆标题", value.title, { value = value.copy(title = it.take(120)) })
+            Field("记忆正文", value.content, { value = value.copy(content = it.take(20000)) }, 8)
+            ToggleRow("置顶", value.pinned) { value = value.copy(pinned = it) }
+            ToggleRow("参与召回", !value.disabled) { value = value.copy(disabled = !it) }
+            Note("正文或标题修订后会清除这条记录的旧向量；修订片段总结时，相关章节也会重建。")
+            if (data.memories.any { it.id == memory.id } && memory.kind == "manual") TextButton(onClick = { vm.deleteMemory(memory.id); editing = null }) { Text("删除手动记忆", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    source?.let { memory -> MemorySourcePanel(story, memory, { source = null }, { id -> source = null; onJump(id) }) }
+    if (model) LongMemoryModelEditor(config, vm) { model = false }
+}
+
+@Composable private fun MemorySourcePanel(story: Story, memory: Memory, onClose: () -> Unit, onJump: (String) -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) {
+            Page("来源原文", memory.title, onClose) {
+                items(memory.sourceIds.distinct(), key = { it }) { id ->
+                    val message = story.messages.find { it.id == id }
+                    val snapshot = memory.sources.find { it.id == id }
+                    Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("历史消息 ${snapshot?.sequence ?: "—"} · ${when { message == null -> "原文已删除"; snapshot == null -> "未附带来源指纹"; LongMemory.source(message).hash == snapshot.hash -> "来源一致"; else -> "来源已更改，旧记忆失效" }}", color = Muted, fontSize = 12.sp)
+                            if (message != null) {
+                                val text: AnnotatedString = buildAnnotatedString { append(message.text); if (memory.evidence.isNotBlank()) { val start = message.text.indexOf(memory.evidence); if (start >= 0) addStyle(SpanStyle(color = Mauve, background = Lilac), start, start + memory.evidence.length) } }
+                                Text(text, fontFamily = RoomSerif, color = Ink, fontSize = 16.sp, lineHeight = 28.sp)
+                                TextButton(onClick = { onJump(id) }) { Text("跳转到这一页"); Glyph("next") }
+                            } else Text("这条来源已删除，不再参与后续召回。", color = Muted)
+                        }
+                    }
+                }
+            }
+        } }
+        BackHandler(onBack = onClose)
+    }
+}

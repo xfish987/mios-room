@@ -1,0 +1,73 @@
+package room.mios
+
+import org.junit.Test
+import org.junit.Assert.*
+
+class LongMemoryTest {
+    private fun data(messages: List<Message>) = AppData(characters = listOf(Character(id = "c")), stories = listOf(Story(id = "s", characterId = "c", title = "test", messages = messages)))
+    private fun message(id: Int, text: String) = Message(id = "$id", role = "user", text = text, sequence = id.toLong())
+    @Test fun longUnicodeArchiveIsLosslessAndIdempotent() {
+        val text = "兰花🌸与约定".repeat(1000)
+        val archived = LongMemory.archive(data(listOf(message(1, text))), "s", Settings(memoryChunkChars = 800), true)
+        val recovered = archived.memorySegments.joinToString("") { it.rawText.substringAfter('：').removeSuffix("\n") }
+        assertEquals(text, recovered)
+        assertTrue(archived.memorySegments.all { it.rawText.length <= 800 })
+        assertEquals(archived, LongMemory.archive(archived, "s", Settings(memoryChunkChars = 800), true))
+    }
+    @Test fun automaticArchiveKeepsLastSixAndSkipsTinyHistory() {
+        val tiny = data((1..8).map { message(it, "短句") })
+        assertTrue(LongMemory.archive(tiny, "s", Settings()).memorySegments.isEmpty())
+        val large = data((1..8).map { message(it, "长".repeat(1000)) })
+        val archived = LongMemory.archive(large, "s", Settings(memoryChunkChars = 800))
+        assertEquals(setOf("1", "2"), archived.memorySegments.flatMap { it.sources }.map { it.id }.toSet())
+    }
+    @Test fun factsRequireExactSourceAndChunkEvidenceAndLateResultsAreDiscarded() {
+        val archived = LongMemory.archive(data(listOf(message(1, "我对花生过敏。"))), "s", Settings(), true)
+        val id = archived.memorySegments.single().id
+        val result = MemorySummary("饮食", "用户说对花生过敏", facts = listOf(
+            SummaryFact("用户", "过敏", "花生", "statement", "1", "我对花生过敏。"),
+            SummaryFact("用户", "过敏", "芝麻", "state", "1", "我对芝麻过敏。")))
+        val completed = LongMemory.applySummary(archived, id, result)
+        assertEquals(1, completed.memories.count { it.kind == "fact" })
+        assertEquals(1, completed.memorySegments.single().rejectedFacts)
+        val changed = archived.copy(stories = archived.stories.map { it.copy(messages = listOf(message(1, "我可以吃花生。"))) })
+        val discarded = LongMemory.applySummary(changed, id, result)
+        assertEquals("stale", discarded.memorySegments.single().status)
+        assertTrue(discarded.memories.none { it.kind == "fact" })
+        assertTrue(discarded.memories.none { it.valid })
+    }
+    @Test fun editInvalidatesVectorsAndRecoveryDoesNotRestartNetworkJobs() {
+        val archived = LongMemory.archive(data(listOf(message(1, "我把钥匙交给小兰。"))), "s", Settings(), true)
+        val withVectors = archived.copy(memories = archived.memories.map { it.copy(vector = listOf(1f, 0f), fingerprint = "space") }, memorySegments = archived.memorySegments.map { it.copy(status = "running") })
+        assertEquals("pending", LongMemory.recover(withVectors).memorySegments.single().status)
+        val invalid = LongMemory.invalidate(withVectors, "s", "1")
+        assertTrue(invalid.memories.all { !it.valid && it.vector.isEmpty() })
+        val reverted = LongMemory.archive(invalid, "s", Settings(), true)
+        assertEquals(1, reverted.memorySegments.size)
+        assertEquals("pending", reverted.memorySegments.single().status)
+        assertTrue(reverted.memories.single().valid)
+    }
+    @Test fun fiveSummariesCreateChapterAndRevisionRebuildsIt() {
+        var value = LongMemory.archive(data((1..5).map { message(it, "事".repeat(790)) }), "s", Settings(memoryChunkChars = 800), true)
+        assertEquals(5, value.memorySegments.size)
+        value.memorySegments.forEach { value = LongMemory.applySummary(value, it.id, MemorySummary("片段", "第${it.ordinal}段约定")) }
+        val chapter = value.memories.single { it.kind == "chapter" && it.valid }
+        assertEquals(5, chapter.segmentIds.size)
+        val summary = value.memories.first { it.kind == "summary" }
+        value = LongMemory.revise(value, summary.copy(content = "修订后的独特约定"))
+        assertFalse(value.memories.first { it.id == chapter.id }.valid)
+        assertTrue(value.memories.single { it.kind == "chapter" && it.valid }.content.contains("修订后的独特约定"))
+    }
+    @Test fun retrievalRespectsStoryDisableSourceTimeAndBudget() {
+        val messages = listOf(message(1, "归还钥匙"), message(2, "密码4398"))
+        val value = data(messages).let { d -> d.copy(memories = listOf(
+            Memory(id = "one", storyId = "s", content = "归还钥匙", pinned = true, sources = listOf(LongMemory.source(messages[0]))),
+            Memory(id = "later", storyId = "s", content = "密码4398", pinned = true, sources = listOf(LongMemory.source(messages[1]))),
+            Memory(id = "other", storyId = "another", content = "归还钥匙", pinned = true),
+            Memory(id = "disabled", storyId = "s", content = "归还钥匙", pinned = true, disabled = true))) }
+        val recall = LongMemory.recall(value, "s", "钥匙密码", emptyList(), "", 1000, 2)
+        assertEquals(listOf("one"), recall.hits.map { it.id })
+        assertTrue(recall.tokens <= 1000)
+        assertTrue(LongMemory.recall(value, "s", "钥匙", emptyList(), "", 1).hits.isEmpty())
+    }
+}

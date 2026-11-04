@@ -1,0 +1,252 @@
+package room.mios
+
+import androidx.compose.runtime.mutableStateOf
+import android.webkit.WebView
+import android.view.View
+import android.view.ViewGroup
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import kotlinx.serialization.encodeToString
+
+class BookReaderTest {
+    @get:Rule val ui = createComposeRule()
+    private var character = Character(id = "reader-character", name = "Mio")
+    private var persona = Persona(id = "reader-persona", name = "你")
+    private val story = mutableStateOf(Story(id = "reader", characterId = character.id, title = "雨后的书店", messages = listOf(
+        Message(id = "a", role = "assistant", text = "门上的风铃轻轻响了一声。"),
+        Message(id = "b", role = "user", text = "我收起伞，在窗边坐下。"),
+        Message(id = "c", role = "assistant", text = "我刚好泡了茶。")
+    )))
+    private val generating = mutableStateOf(false)
+    private val live = mutableStateOf("")
+    private val draft = mutableStateOf("")
+    private var stopped = false
+
+    private fun open() {
+        ui.setContent { MioTheme {
+            RoomBackdrop { BookReader(story.value, character, persona, defaultPreset(), Settings(), live.value, generating.value, !generating.value, draft.value, { draft.value = it }, {}, {}, {}, {}, { stopped = generating.value }) }
+        } }
+    }
+
+    @Test fun swipesDirectoryAndLastPageNavigateRealMessages() {
+        open()
+        ui.onNodeWithText("03 / 03").assertIsDisplayed()
+        ui.onNodeWithTag("book-pages").performTouchInput { swipeRight() }
+        ui.onNodeWithText("02 / 03").assertIsDisplayed()
+        ui.onNodeWithText("你 · 回应").assertIsDisplayed()
+        ui.onNodeWithContentDescription("回到最后一页").performClick()
+        ui.onNodeWithText("03 / 03").assertIsDisplayed()
+        ui.onNodeWithContentDescription("阅读目录").performClick()
+        ui.onNodeWithText("01").performClick()
+        ui.onNodeWithText("01 / 03").assertIsDisplayed()
+        ui.onNodeWithTag("book-pages").performTouchInput { swipeLeft() }
+        ui.onNodeWithText("02 / 03").assertIsDisplayed()
+    }
+
+    @Test fun appendedPagesAdvanceButStreamingDoesNotStealHistoryReading() {
+        open()
+        ui.runOnIdle { story.value = story.value.copy(messages = story.value.messages + Message(id = "d", role = "user", text = "你在读什么？")) }
+        ui.onNodeWithText("04 / 04").assertIsDisplayed()
+        ui.runOnIdle {
+            generating.value = true
+            story.value = story.value.copy(messages = story.value.messages + Message(id = "e", role = "assistant", text = "", status = "running"))
+            live.value = "一本关于雨的书。"
+        }
+        ui.onNodeWithText("05 / 05").assertIsDisplayed()
+        awaitText("一本关于雨的书。")
+        ui.onNodeWithTag("book-pages").performTouchInput { swipeRight() }
+        ui.runOnIdle { live.value = "一本关于雨的书。他轻轻合上书页。" }
+        ui.onNodeWithText("04 / 05").assertIsDisplayed()
+        ui.onNodeWithContentDescription("停止生成").performClick()
+        ui.runOnIdle { assertTrue(stopped); generating.value = false }
+        ui.onNodeWithContentDescription("发送").assertExists()
+    }
+
+    @Test fun longPageScrollsVerticallyWithoutChangingMessagePage() {
+        story.value = story.value.copy(messages = listOf(Message(id = "long", role = "assistant", text = (1..60).joinToString("\n\n") { "第${it}段，窗外的雨渐渐停了。" })))
+        open()
+        awaitText("第60段")
+        ui.onNodeWithTag("book-body-long").performTouchInput { swipeUp() }
+        ui.onNodeWithText("01 / 01").assertIsDisplayed()
+        assertTrue(evaluate("window.scrollY").trim().toFloat() > 0f)
+    }
+
+    @Test fun centerTapExpandsBodyAndRestoresBarsWithoutLosingScroll() {
+        story.value = story.value.copy(messages = listOf(Message(id = "full", role = "assistant", text = (1..70).joinToString("\n\n") { "第${it}段，安静地读下去。" })))
+        open()
+        awaitText("第70段")
+        val normalHeight = ui.onNodeWithTag("book-body-full").fetchSemanticsNode().boundsInRoot.height
+        ui.onNodeWithTag("book-body-full").performTouchInput { swipeUp() }
+        ui.waitUntil(5_000) { evaluate("window.scrollY>50") == "true" }
+        ui.onNodeWithTag("book-body-full").performTouchInput { click(center) }
+        ui.onNodeWithContentDescription("故事菜单").assertDoesNotExist()
+        ui.onNodeWithContentDescription("发送").assertDoesNotExist()
+        val fullHeight = ui.onNodeWithTag("book-body-full").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Body must occupy space freed by bars", fullHeight > normalHeight + 100)
+        assertTrue(evaluate("window.scrollY>50") == "true")
+        snapshot("book-immersive")
+        ui.onNodeWithTag("book-body-full").performTouchInput { click(center) }
+        ui.onNodeWithContentDescription("故事菜单").assertIsDisplayed()
+        ui.onNodeWithContentDescription("发送").assertIsDisplayed()
+        org.junit.Assert.assertEquals(normalHeight, ui.onNodeWithTag("book-body-full").fetchSemanticsNode().boundsInRoot.height, 2f)
+        snapshot("book-bars-restored")
+    }
+
+    @Test fun streamingPatchesExistingDocumentAndKeepsManualReadingPosition() {
+        val initial = (1..65).joinToString("\n\n") { "第${it}段，故事仍在继续。" }
+        story.value = story.value.copy(messages = listOf(Message(id = "stream", role = "assistant", text = "", status = "running")))
+        generating.value = true
+        live.value = initial
+        open()
+        awaitText("第65段")
+        evaluate("window.readerSentinel=42;window.firstParagraph=document.querySelector('p');")
+        ui.onNodeWithTag("book-body-stream").performTouchInput { swipeUp() }
+        ui.waitUntil(5_000) { evaluate("window.scrollY>80") == "true" }
+        // Native WebView flings outlive Compose idling; wait before measuring the anchor.
+        var lastY = -1
+        var stableSince = android.os.SystemClock.uptimeMillis()
+        ui.waitUntil(10_000) {
+            val y = evaluate("window.scrollY").toDouble().toInt()
+            if (y != lastY) { lastY = y; stableSince = android.os.SystemClock.uptimeMillis() }
+            android.os.SystemClock.uptimeMillis() - stableSince > 350
+        }
+        evaluate("window.scrollTo(0,400)")
+        val anchor = evaluate("window.scrollY").toDouble().toInt()
+        for (i in 1..8) {
+            ui.runOnIdle { live.value = initial + "\n\n#### *新写下的文字*\n\n" + "后续正文".repeat(i * 10) }
+            awaitText("后续正文".repeat(i * 10))
+        }
+        assertTrue(evaluate("window.readerSentinel===42 && window.firstParagraph===document.querySelector('p')") == "true")
+        val after = evaluate("window.scrollY").toDouble().toInt()
+        assertTrue("Reading position changed from $anchor to $after", kotlin.math.abs(after - anchor) < 8)
+        assertTrue(evaluate("document.querySelector('h4 > em').textContent==='新写下的文字'") == "true")
+        val before = evaluate("window.scrollY").toDouble().toInt()
+        ui.onNodeWithTag("book-body-stream").performTouchInput { swipeUp() }
+        ui.waitUntil(5_000) { evaluate("window.scrollY").toDouble().toInt() > before + 50 }
+        ui.onNodeWithContentDescription("停止生成").assertIsDisplayed()
+        snapshot("book-stream-reading")
+    }
+
+    @Test fun deletingCurrentLastPageAndEmptyConversationRemainNavigable() {
+        open()
+        ui.runOnIdle { story.value = story.value.copy(messages = story.value.messages.dropLast(1)) }
+        ui.onNodeWithText("02 / 02").assertIsDisplayed()
+        ui.runOnIdle { story.value = story.value.copy(messages = emptyList()) }
+        ui.onNodeWithText("00 / 00").assertIsDisplayed()
+        ui.onNodeWithContentDescription("回到最后一页").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("发送").assertIsNotEnabled()
+    }
+
+    @Test fun realPortraitsStayWithTheirOwnerAcrossNavigationAndNewReplies() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        fun avatar(name: String) = assets.open(name).use { java.util.Base64.getEncoder().encodeToString(it.readBytes()) }
+        character = character.copy(avatarPng = avatar("reader-character.jpeg"))
+        persona = persona.copy(avatarPng = avatar("reader-user.jpeg"))
+        open()
+        ui.onNodeWithTag("book-avatar-c").assertIsDisplayed()
+        snapshot("book-character-portrait")
+        val charStamp = ui.onNodeWithTag("book-avatar-c").captureToImage()
+        ui.onNodeWithTag("book-pages").performTouchInput { swipeRight() }
+        ui.onNodeWithTag("book-avatar-b").assertIsDisplayed()
+        snapshot("book-user-portrait")
+        val userStamp = ui.onNodeWithTag("book-avatar-b").captureToImage()
+        ui.onNodeWithContentDescription("阅读目录").performClick()
+        ui.onNodeWithText("01").performClick()
+        ui.onNodeWithTag("book-avatar-a").assertIsDisplayed()
+        assertSamePortrait(charStamp, ui.onNodeWithTag("book-avatar-a").captureToImage())
+        ui.runOnIdle { story.value = story.value.copy(messages = story.value.messages + Message(id = "d", role = "user", text = "你在读什么？")) }
+        ui.onNodeWithText("04 / 04").assertIsDisplayed()
+        assertSamePortrait(userStamp, ui.onNodeWithTag("book-avatar-d").captureToImage())
+        ui.runOnIdle {
+            generating.value = true
+            live.value = "一本关于雨的书。"
+            story.value = story.value.copy(messages = story.value.messages + Message(id = "e", role = "assistant", text = "", status = "running"))
+        }
+        ui.onNodeWithText("05 / 05").assertIsDisplayed()
+        assertSamePortrait(charStamp, ui.onNodeWithTag("book-avatar-e").captureToImage())
+        snapshot("book-character-streaming")
+    }
+
+    private fun webView(): WebView {
+        var result: WebView? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first()
+            fun visit(view: View) {
+                if (view is WebView && view.getGlobalVisibleRect(android.graphics.Rect())) result = view
+                if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
+            visit(activity.window.decorView)
+        }
+        return result ?: error("Visible reader WebView missing")
+    }
+
+    private fun evaluate(script: String): String {
+        val result = AtomicReference<String>()
+        val done = CountDownLatch(1)
+        val view = webView()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { view.evaluateJavascript(script) { result.set(it); done.countDown() } }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        return result.get()
+    }
+
+    private fun awaitText(text: String) {
+        val literal = codec.encodeToString(text)
+        ui.waitUntil(10_000) { evaluate("document.body && document.body.innerText.includes($literal)") == "true" }
+    }
+
+    @Test fun localJavascriptAnimationMarkdownAndTypographyRunWithoutNativeOrNetworkAccess() {
+        val source = """
+            “雨停了。” *轻轻翻页* **故事继续**
+
+            ```html
+            <button id="button" onclick="this.textContent='已回应'">回应</button>
+            <div id="animated">光影</div>
+            <style>@keyframes pulse{from{opacity:.4}to{opacity:1}}#animated{animation:pulse .3s infinite alternate}</style>
+            <script>window.ticks=0;setInterval(function(){window.ticks++},50);</script>
+            ```
+        """.trimIndent()
+        val profile = ReadingProfile(dialogueColor = "#123456", boldWeight = 800, letterSpacing = 2f)
+        ui.setContent { MioTheme { ReaderWebContent(source, profile, emptyList(), androidx.compose.ui.Modifier.fillMaxSize()) } }
+        awaitText("光影")
+        ui.waitUntil(5_000) { evaluate("window.ticks>1") == "true" }
+        assertTrue(evaluate("getComputedStyle(document.getElementById('animated')).animationName").contains("pulse"))
+        assertTrue(evaluate("getComputedStyle(document.querySelector('.room-dialogue')).color").contains("18, 52, 86"))
+        assertTrue(evaluate("getComputedStyle(document.querySelector('strong')).fontWeight").contains("800"))
+        evaluate("document.getElementById('button').click()")
+        awaitText("已回应")
+        val view = webView()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { assertTrue(view.settings.blockNetworkLoads); assertTrue(!view.settings.allowFileAccess); assertTrue(!view.settings.allowContentAccess) }
+        snapshot("book-local-js")
+    }
+
+    private fun snapshot(name: String) {
+        ui.waitUntil(10_000) { evaluate("document.readyState==='complete' && document.fonts.status==='loaded'") == "true" }
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "reader-snapshots").apply { mkdirs() }
+        File(folder, "$name.png").outputStream().use { ui.onRoot().captureToImage().asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun assertSamePortrait(expected: androidx.compose.ui.graphics.ImageBitmap, actual: androidx.compose.ui.graphics.ImageBitmap) {
+        org.junit.Assert.assertEquals(expected.width, actual.width)
+        org.junit.Assert.assertEquals(expected.height, actual.height)
+        val a = expected.toPixelMap()
+        val b = actual.toPixelMap()
+        // Compare the lower portrait area, outside the changing page text and page counter.
+        for (y in actual.height / 2 until actual.height step 12) for (x in 0 until actual.width step 12) {
+            val c = a[x, y]; val d = b[x, y]
+            assertTrue("Portrait pixel changed at $x,$y", kotlin.math.abs(c.red - d.red) < .015f && kotlin.math.abs(c.green - d.green) < .015f && kotlin.math.abs(c.blue - d.blue) < .015f)
+        }
+    }
+}

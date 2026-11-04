@@ -38,18 +38,11 @@ class LocalStore(private val context: Context) {
     suspend fun initialize() = lock.withLock {
         if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
         else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
-        updateUnlocked { data ->
-            if (data.bundledPresetVersion >= 1) data else {
-                val preset = TavernPresets.read(context.assets.open("presets/rong-rhea-v8.json").bufferedReader().use { it.readText() }, "RONG × Rhea｜緋墨書房 V8-1").copy(id = "rong-rhea-v8")
-                data.copy(presets = data.presets + preset, bundledPresetVersion = 1)
-            }
-        }
-        updateUnlocked { data -> data.copy(presets = data.presets.map { preset ->
-            if (preset.id != "gentle") preset else {
-                val required = defaultPreset().entries.filter { it.id in listOf("charPersonality", "worldInfoBefore", "worldInfoAfter", "jailbreak") && preset.entries.none { existing -> existing.id == it.id } }
-                preset.copy(entries = preset.entries.filterNot { it.id == "userLastReply" }.toMutableList().apply { val at = indexOfFirst { it.id == "charDescription" }.takeIf { it >= 0 } ?: 0; addAll(at, required.filter { it.id != "jailbreak" }); addAll(required.filter { it.id == "jailbreak" }) }, source = if (preset.source.isEmpty()) defaultPreset().source else preset.source)
-            }
-        }) }
+        val bundled = context.bundledRongPreset()
+        updateUnlocked { it.withCurrentBundledPreset(bundled) }
+        val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        updateUnlocked { it.withBundledMioAvatar(mioAvatar) }
+        updateUnlocked(LongMemory::recover)
         val config = settings.first()
         if (config.channels.isEmpty()) {
             val channel = AiChannel(id = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "legacy", name = if (config.baseUrl.contains("api.deepseek.com")) "DeepSeek" else "原有自定义渠道", provider = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "custom", baseUrl = config.baseUrl, model = config.model, temperature = config.temperature, topP = config.topP, maxTokens = config.maxTokens, contextChars = config.contextChars)
@@ -64,7 +57,41 @@ class LocalStore(private val context: Context) {
         dao.save(LocalDocument(payload = codec.encodeToString(block(current))))
     }
     suspend fun update(block: (AppData) -> AppData) = lock.withLock { updateUnlocked(block) }
+    suspend fun exportBackup(output: java.io.OutputStream) = lock.withLock {
+        val snapshot = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: error("数据尚未准备好")
+        BackupArchive.write(output, snapshot, settings.first()) { name -> java.io.File(context.filesDir, "reading-fonts/$name") }
+    }
+    suspend fun restoreBackup(incoming: StagedBackup) = lock.withLock {
+        val oldDocument = dao.read()
+        val oldSettings = settings.first()
+        val written = mutableListOf<java.io.File>()
+        try {
+            val remap = incoming.fonts.mapValues { (_, source) ->
+                val name = "${newId()}.font"
+                val file = java.io.File(context.filesDir, "reading-fonts/$name").apply { parentFile?.mkdirs() }
+                written += file; source.copyTo(file)
+                android.graphics.Typeface.createFromFile(file)
+                name
+            }
+            val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
+            val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset())
+                .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
+            dao.save(LocalDocument(payload = codec.encodeToString(LongMemory.recover(migrated))))
+            config?.let { saveSettings(it) }
+        } catch (error: Exception) {
+            oldDocument?.let { dao.save(it) }; saveSettings(oldSettings)
+            written.forEach { it.delete() }
+            throw error
+        }
+    }
     suspend fun saveSettings(settings: Settings) { preferences.edit { it[stringPreferencesKey("settings")] = codec.encodeToString(settings) } }
+    suspend fun updateSettings(change: (Settings) -> Settings) {
+        preferences.edit { values ->
+            val key = stringPreferencesKey("settings")
+            val current = values[key]?.let { codec.decodeFromString<Settings>(it) } ?: Settings()
+            values[key] = codec.encodeToString(change(current))
+        }
+    }
     suspend fun secret(name: String): String {
         val raw = preferences.data.first()[stringPreferencesKey("secret_$name")] ?: return ""
         val parts = raw.split(':')
