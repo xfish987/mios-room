@@ -20,8 +20,15 @@ import javax.crypto.spec.GCMParameterSpec
 
 @Entity(tableName = "local_documents") data class LocalDocument(@PrimaryKey val id: Int = 1, val payload: String)
 @Dao interface LocalDao {
-    @Query("SELECT * FROM local_documents WHERE id = 1") fun observe(): Flow<LocalDocument?>
-    @Query("SELECT * FROM local_documents WHERE id = 1") suspend fun read(): LocalDocument?
+    @Query("SELECT id FROM local_documents WHERE id = 1") fun observe(): Flow<Int?>
+    @Query("SELECT length(payload) FROM local_documents WHERE id = 1") suspend fun payloadLength(): Int?
+    @Query("SELECT substr(payload, :start, :count) FROM local_documents WHERE id = 1") suspend fun payloadChunk(start: Int, count: Int): String
+    // Keep each cursor row below CursorWindow limits, including existing oversized documents.
+    @Transaction suspend fun read(): LocalDocument? {
+        val length = payloadLength() ?: return null
+        val payload = buildString { var start = 1; while (start <= length) { append(payloadChunk(start, 131072)); start += 131072 } }
+        return LocalDocument(payload = payload)
+    }
     @Upsert suspend fun save(document: LocalDocument)
 }
 @Database(entities = [LocalDocument::class], version = 1, exportSchema = true)
@@ -33,7 +40,7 @@ class LocalStore(private val context: Context) {
     private val dao = db.local()
     private val preferences = context.preferences
     private val lock = Mutex()
-    val data = dao.observe().map { it?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData() }
+    val data = dao.observe().map { dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData() }
     val settings = preferences.data.map { it[stringPreferencesKey("settings")]?.let { raw -> codec.decodeFromString<Settings>(raw) } ?: Settings() }
     suspend fun initialize() = lock.withLock {
         if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
@@ -114,3 +121,4 @@ class LocalStore(private val context: Context) {
         }.generateKey()
     }
 }
+
