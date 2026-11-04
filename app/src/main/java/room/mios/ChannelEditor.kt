@@ -18,7 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     Page("AI 连接", "每个渠道独立保存模型与密钥", onBack, actions = {
         IconButton(onClick = { editing = AiChannel(id = newId(), name = "自定义渠道", provider = "custom", baseUrl = "https://", model = "") }) { Glyph("plus", "新增渠道") }
     }) {
-        item { Note("选择 DeepSeek 模板或自定义兼容接口。启动和切换渠道均不联网；只有拉取模型、测试连接和生成时调用 API。") }
+        item { Note("选择 DeepSeek、Grok 模板或自定义兼容接口。启动和切换渠道均不联网；只有拉取模型、测试连接和生成时调用 API。") }
         items(settings.channels, key = { it.id }) { channel ->
             Surface(shape = MaterialTheme.shapes.large) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
             }
         }
         item { OutlinedButton(onClick = { editing = AiChannel(id = newId(), name = "DeepSeek") }, modifier = Modifier.fillMaxWidth()) { Text("从 DeepSeek 模板新建") } }
+        item { OutlinedButton(onClick = { editing = AiChannel(id = newId(), name = "Grok", provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6")) }, modifier = Modifier.fillMaxWidth()) { Text("从 Grok 模板新建") } }
         item { OutlinedButton(onClick = vm::testConnection, enabled = keys.first && running == null && settings.model.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (running == "test") "测试中…" else "测试当前渠道") }; Note("测试会发送简短文本，可能产生 API 费用。") }
     }
     editing?.let { original ->
@@ -42,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
             if (status.isNotBlank()) Note(status)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = value.provider == "deepseek", onClick = { if (value.provider != "deepseek") value = value.copy(provider = "deepseek", baseUrl = "https://api.deepseek.com", models = emptyList(), model = "") }, label = { Text("DeepSeek") })
+                FilterChip(selected = value.provider == "grok", onClick = { if (value.provider != "grok") value = value.copy(provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6")) }, label = { Text("Grok") })
                 FilterChip(selected = value.provider == "custom", onClick = { value = value.copy(provider = "custom") }, label = { Text("自定义") })
             }
             Field("渠道名称", value.name, { value = value.copy(name = it) })
@@ -64,3 +66,4 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         }
     }
 }
+
