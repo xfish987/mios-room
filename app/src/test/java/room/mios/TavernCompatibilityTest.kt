@@ -27,7 +27,14 @@ class TavernCompatibilityTest {
     private fun rong() = TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG V8")
     @Test fun suppliedPresetRetainsAllPromptsRegexAndExtensionsOnExport() {
         val preset = rong()
-        assertEquals(78, preset.entries.size); assertEquals(8, preset.regexScripts.size)
+        assertEquals(79, preset.entries.size); assertEquals(9, preset.regexScripts.size)
+        val novel = preset.entries.first { it.id == NOVEL_MODE_ID }
+        assertEquals("小说模式", novel.optionName)
+        assertFalse(novel.enabled)
+        assertTrue(novel.content.contains("你是一名小说作者"))
+        val scene = preset.entries.first { it.id == SCENE_INFO_ID }
+        assertEquals("时间地点", scene.optionName)
+        assertTrue(scene.content.contains("<story_scene>"))
         val again = TavernPresets.read(TavernPresets.json(preset))
         assertEquals(preset.entries.map { it.id }, again.entries.map { it.id })
         assertEquals(preset.regexScripts, again.regexScripts)

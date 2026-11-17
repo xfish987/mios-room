@@ -36,6 +36,74 @@ class BundledPresetsTest {
         assertEquals(data, data.withCurrentBundledPreset(initial))
     }
 
+    @Test fun bundledPresetExposesNovelModeAndSceneToggles() {
+        val preset = bundled()
+        val entries = preset.entries
+        val novel = entries.first { it.id == NOVEL_MODE_ID }
+        assertEquals("小说模式", novel.optionName)
+        assertEquals("叙事模式", novel.group)
+        assertFalse(novel.enabled)
+        assertTrue(PromptEngine.isOption(novel))
+        val prefill = entries.indexOfFirst { it.id == "v8-kimi-partial-prefill-20260728" }
+        assertTrue(prefill > 0)
+        assertEquals(prefill - 1, entries.indexOfFirst { it.id == NOVEL_MODE_ID })
+        val scene = entries.first { it.id == SCENE_INFO_ID }
+        assertEquals("时间地点", scene.optionName)
+        assertTrue(scene.enabled)
+        assertTrue(PromptEngine.isOption(scene))
+        assertTrue(preset.regexScripts.any { it.str("id") == "mio-novel-plan-hide" })
+    }
+
+    @Test fun novelModeToggleInjectsPromptAndSceneToggleRemovesSceneProtocol() {
+        val preset = bundled()
+        val novel = preset.entries.first { it.id == NOVEL_MODE_ID }
+        val scene = preset.entries.first { it.id == SCENE_INFO_ID }
+        val base = Story(characterId = "mio", title = "小说", messages = listOf(Message(role = "user", text = "她推开门。")))
+
+        val off = PromptEngine.build(Character(name = "Mio"), Persona(name = "旅人"), preset, base, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
+        assertFalse(off.contains("你是一名小说作者"))
+        assertTrue(off.contains("【故事場景信息协议】"))
+
+        val novelStory = PromptEngine.toggle(base, preset, novel, true)
+        val on = PromptEngine.build(Character(name = "Mio"), Persona(name = "旅人"), preset, novelStory, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
+        assertTrue(on.contains("你是一名小说作者"))
+        assertTrue(on.contains("<plan>"))
+
+        val noScene = PromptEngine.toggle(novelStory, preset, scene, false)
+        val without = PromptEngine.build(Character(name = "Mio"), Persona(name = "旅人"), preset, noScene, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
+        assertFalse(without.contains("【故事場景信息协议】"))
+        assertFalse(without.contains("STORY_SCENE_INFO"))
+    }
+
+    @Test fun planTagIsHiddenOnDisplayOnly() {
+        val preset = bundled()
+        val rule = preset.regexScripts.first { it.str("id") == "mio-novel-plan-hide" }
+        val source = "<plan>边界：进门；纵深：茶香；节奏：慢</plan>\n\n她把伞靠在门边。"
+        assertEquals("她把伞靠在门边。", TavernRegex.apply(source, listOf(rule), 2, true).trim())
+        assertEquals(source, TavernRegex.apply(source, listOf(rule), 2, false))
+    }
+
+    @Test fun upgradeAddsNovelModeAndSceneOptionWithoutTouchingEdits() {
+        val bundled = bundled()
+        val stored = bundled.copy(
+            name = "我的 RONG",
+            entries = bundled.entries.filterNot { it.id == NOVEL_MODE_ID }.map {
+                if (it.id == SCENE_INFO_ID) it.copy(optionName = "", group = "") else if (it.id == RONG_STYLE_ID) it.copy(content = "用户改过的文风") else it
+            },
+            regexScripts = bundled.regexScripts.filterNot { it.str("id") == "mio-novel-plan-hide" },
+        )
+        val story = Story(characterId = "mio", title = "旧故事", messages = listOf(Message(role = "user", text = "旧消息")), options = mapOf(BUNDLED_RONG_ID to mapOf(RONG_STYLE_ID to true)))
+        val data = AppData(presets = listOf(stored), stories = listOf(story), bundledPresetVersion = 2).withCurrentBundledPreset(bundled)
+        val updated = data.presets.single()
+        assertEquals("我的 RONG", updated.name)
+        assertEquals("用户改过的文风", updated.entries.first { it.id == RONG_STYLE_ID }.content)
+        assertFalse(updated.entries.first { it.id == NOVEL_MODE_ID }.enabled)
+        assertEquals("时间地点", updated.entries.first { it.id == SCENE_INFO_ID }.optionName)
+        assertTrue(updated.regexScripts.any { it.str("id") == "mio-novel-plan-hide" })
+        assertEquals(story.messages, data.stories.single().messages)
+        assertEquals(data, data.withCurrentBundledPreset(bundled))
+    }
+
     @Test fun classicalIsExclusiveAndExpandsIntoTheActualPrompt() {
         val preset = bundled()
         val classical = preset.entries.first { it.id == CLASSICAL_STYLE_ID }

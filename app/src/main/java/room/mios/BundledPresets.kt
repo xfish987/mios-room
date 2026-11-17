@@ -5,6 +5,8 @@ import android.content.Context
 const val BUNDLED_RONG_ID = "rong-rhea-v8"
 const val CLASSICAL_STYLE_ID = "mio-classical-style-v1"
 const val RONG_STYLE_ID = "eni-v7-main-style-20260724"
+const val NOVEL_MODE_ID = "mio-novel-mode-v1"
+const val SCENE_INFO_ID = "43f8a625-93e6-46c0-9c20-b635c57e3b19"
 
 fun Context.bundledRongPreset(): Preset = assets.open("presets/rong-rhea-v8.json").bufferedReader().use {
     TavernPresets.read(it.readText(), "RONG × Rhea｜緋墨書房 V8-1").copy(id = BUNDLED_RONG_ID)
@@ -12,21 +14,45 @@ fun Context.bundledRongPreset(): Preset = assets.open("presets/rong-rhea-v8.json
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
 fun AppData.withCurrentBundledPreset(bundled: Preset): AppData {
-    if (bundledPresetVersion >= 2) return this
+    if (bundledPresetVersion >= 4) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
-    val updated = if (current == null) bundled else if (current.entries.any { it.id == CLASSICAL_STYLE_ID }) current else {
-        val entries = current.entries.toMutableList()
-        val anchor = entries.indexOfFirst { it.id == RONG_STYLE_ID }
-        val classical = bundled.entries.first { it.id == CLASSICAL_STYLE_ID }.let { entry ->
-            entry.copy(group = entries.getOrNull(anchor)?.group?.ifBlank { entry.group } ?: entry.group)
+    val merged = when {
+        current == null -> bundled
+        else -> {
+            var preset = if (current.entries.any { it.id == CLASSICAL_STYLE_ID }) current else {
+                val entries = current.entries.toMutableList()
+                val anchor = entries.indexOfFirst { it.id == RONG_STYLE_ID }
+                val classical = bundled.entries.first { it.id == CLASSICAL_STYLE_ID }.let { entry ->
+                    entry.copy(group = entries.getOrNull(anchor)?.group?.ifBlank { entry.group } ?: entry.group)
+                }
+                entries.add(if (anchor < 0) entries.size else anchor + 1, classical)
+                current.copy(entries = entries)
+            }
+            // New bundled entries (and the scene-info option flag) are added without touching user edits.
+            val entries = preset.entries.toMutableList()
+            val scene = entries.indexOfFirst { it.id == SCENE_INFO_ID }
+            val bundledScene = bundled.entries.firstOrNull { it.id == SCENE_INFO_ID }
+            if (scene >= 0 && bundledScene != null && entries[scene].content == bundledScene.content) {
+                entries[scene] = entries[scene].copy(optionName = "时间地点", group = "固定设定")
+            }
+            bundled.entries.forEach { addition ->
+                if (entries.none { it.id == addition.id }) {
+                    val successor = bundled.entries.dropWhile { it.id != addition.id }.drop(1).firstOrNull { item -> entries.any { it.id == item.id } }
+                    val at = successor?.let { item -> entries.indexOfFirst { it.id == item.id } } ?: entries.size
+                    entries.add(at, addition)
+                }
+            }
+            val regexes = preset.regexScripts.toMutableList()
+            bundled.regexScripts.forEach { addition -> if (regexes.none { it.str("id") == addition.str("id") }) regexes.add(addition) }
+            preset = preset.copy(entries = entries, regexScripts = regexes)
+            preset
         }
-        entries.add(if (anchor < 0) entries.size else anchor + 1, classical)
-        current.copy(entries = entries)
     }
-    val retained = presets.filterNot { it.id == "gentle" }.map { if (it.id == BUNDLED_RONG_ID) updated else it }
+    val retained = presets.filterNot { it.id == "gentle" }.map { if (it.id == BUNDLED_RONG_ID) merged else it }
     return copy(
-        presets = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + updated else retained,
+        presets = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained,
         stories = stories.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 2
+        bundledPresetVersion = 4
     )
 }
+
