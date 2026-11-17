@@ -53,7 +53,10 @@ import kotlinx.coroutines.launch
     fun flushDraft() { if (running != story.id && draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
     BackHandler { flushDraft(); onBack() }
     LaunchedEffect(draft) { kotlinx.coroutines.delay(350); if (draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
-    LaunchedEffect(story.id) { vm.onStoryOpened(story.id) }
+    LaunchedEffect(story.id) {
+        vm.onStoryOpened(story.id)
+        while (true) { kotlinx.coroutines.delay(10 * 60_000L); vm.onStoryOpened(story.id) }
+    }
     LaunchedEffect(story.messages.lastOrNull { it.role == "user" }?.id) {
         val submitted = submittedDraft
         if (submitted != null && story.messages.lastOrNull { it.role == "user" }?.text == submitted.trim()) {

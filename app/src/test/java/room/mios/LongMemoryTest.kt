@@ -99,4 +99,29 @@ class LongMemoryTest {
         assertEquals(story.id, archiveId(story))
         assertEquals(1, data.archiveMemories(story.id).size)
     }
+
+    @Test fun mergeArchivesDeduplicatesAndRebinds() {
+        val a = Story(characterId = "c", title = "A", messages = listOf(Message(role = "user", text = "暗号青鸟", sequence = 1)))
+        val b = Story(characterId = "c", title = "B", messages = listOf(Message(role = "user", text = "暗号青鸟", sequence = 1)))
+        val arcA = MemoryArchive(id = "arc-a", name = "存档 1", storyId = a.id)
+        val arcB = MemoryArchive(id = "arc-b", name = "存档 2", storyId = b.id)
+        val dupA = Memory(storyId = a.id, archiveId = arcA.id, kind = "summary", title = "暗号", content = "约定青鸟")
+        val dupB = Memory(storyId = b.id, archiveId = arcB.id, kind = "summary", title = "暗号", content = "约定青鸟")
+        val onlyB = Memory(storyId = b.id, archiveId = arcB.id, kind = "manual", title = "只有 B", content = "B 的独有记忆")
+        val data = AppData(stories = listOf(a.copy(memoryEnabled = true, memoryArchiveId = arcA.id), b.copy(memoryEnabled = true, memoryArchiveId = arcB.id)), memories = listOf(dupA, dupB, onlyB), memoryArchives = listOf(arcA, arcB))
+        val merged = mergeArchives(data, arcB.id, arcA.id)
+        assertEquals(1, merged.memoryArchives.size)
+        assertEquals(2, merged.archiveMemories(arcA.id).size)
+        assertEquals(arcA.id, merged.stories.first { it.id == b.id }.memoryArchiveId)
+    }
+
+    @Test fun removeArchiveDetachesStoriesAndRecords() {
+        val story = Story(characterId = "c", title = "A", memoryEnabled = true, memoryArchiveId = "arc-a")
+        val memory = Memory(storyId = story.id, archiveId = "arc-a", kind = "manual", title = "t", content = "c")
+        val data = AppData(stories = listOf(story), memories = listOf(memory), memoryArchives = listOf(MemoryArchive(id = "arc-a", name = "存档 1")))
+        val next = removeArchive(data, "arc-a")
+        assertEquals(0, next.memories.size)
+        assertEquals(0, next.memoryArchives.size)
+        assertFalse(next.stories.single().memoryEnabled == true)
+    }
 }

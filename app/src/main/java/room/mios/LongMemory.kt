@@ -190,6 +190,46 @@ object LongMemory {
 }
 
 
+fun removeArchive(data: AppData, archiveId: String): AppData = data.copy(
+    memoryArchives = data.memoryArchives.filterNot { it.id == archiveId },
+    memories = data.memories.filterNot { it.archiveId == archiveId },
+    memorySegments = data.memorySegments.filterNot { it.archiveId == archiveId },
+    stories = data.stories.map { if (it.memoryArchiveId == archiveId) it.copy(memoryEnabled = false, memoryArchiveId = "") else it }
+)
+
+fun mergeArchives(data: AppData, sourceId: String, targetId: String): AppData {
+    if (sourceId == targetId) return data
+    val seen = data.memories.filter { it.archiveId == targetId }.map { LongMemory.contentHash(it) }.toMutableSet()
+    val keptHashes = data.memorySegments.filter { it.archiveId == targetId }.map { it.sourceHash }.toMutableSet()
+    val segmentMap = mutableMapOf<String, String>()
+    data.memorySegments.filter { it.archiveId == sourceId }.forEach { segment ->
+        val existing = data.memorySegments.firstOrNull { it.archiveId == targetId && it.sourceHash == segment.sourceHash }
+        if (existing != null) segmentMap[segment.id] = existing.id else if (keptHashes.add(segment.sourceHash)) segmentMap[segment.id] = segment.id
+    }
+    val segments = data.memorySegments.mapNotNull { segment ->
+        when {
+            segment.archiveId == targetId -> segment
+            segment.archiveId != sourceId -> segment
+            segmentMap[segment.id] == segment.id -> segment.copy(archiveId = targetId)
+            else -> null
+        }
+    }
+    val memories = data.memories.mapNotNull { memory ->
+        when {
+            memory.archiveId == targetId -> memory
+            memory.archiveId != sourceId -> memory
+            !seen.add(LongMemory.contentHash(memory)) -> null
+            else -> memory.copy(archiveId = targetId, segmentId = memory.segmentId?.let { segmentMap[it] ?: it })
+        }
+    }
+    return data.copy(
+        memoryArchives = data.memoryArchives.filterNot { it.id == sourceId },
+        memories = memories,
+        memorySegments = segments,
+        stories = data.stories.map { if (it.memoryArchiveId == sourceId) it.copy(memoryArchiveId = targetId, memoryEnabled = true) else it }
+    )
+}
+
 /** Archive a story is attached to; blank archive ids fall back to the story id so legacy records keep working. */
 fun archiveId(story: Story) = story.memoryArchiveId.ifBlank { story.id }
 fun AppData.archiveOf(story: Story): MemoryArchive? = memoryArchives.firstOrNull { it.id == story.memoryArchiveId }

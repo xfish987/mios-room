@@ -230,6 +230,10 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         store.update { data -> data.copy(memoryArchives = data.memoryArchives.map { if (it.id == archiveId) it.copy(name = name.trim().take(40)) else it }) }
     }
     /** Called when a session opens: keep archives/index fresh without waiting for the next send. */
+    /** Remove an archive: its memories and segments go with it, sessions fall back to memory off. */
+    fun deleteArchive(archiveId: String) = action { store.update { removeArchive(it, archiveId) } }
+    /** Merge one archive into another: re-tag records, deduplicate equal memories and segments by content. */
+    fun mergeArchives(sourceId: String, targetId: String) = action { require(sourceId != targetId); store.update { mergeArchives(it, sourceId, targetId) } }
     fun onStoryOpened(id: String) = action {
         val story = data.value.stories.find { it.id == id } ?: return@action
         val config = settings.value

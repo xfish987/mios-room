@@ -35,6 +35,8 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
     var picking by remember { mutableStateOf(false) }
     var renamingArchive by remember { mutableStateOf(false) }
     var archiveName by remember { mutableStateOf("") }
+    var merging by remember { mutableStateOf(false) }
+    var deletingArchive by remember { mutableStateOf(false) }
     val busy by vm.memoryBusy.collectAsStateWithLifecycle()
     val jobStory by vm.memoryJobStory.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
@@ -69,6 +71,8 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                                     OutlinedButton(onClick = { picking = true }, enabled = data.memoryArchives.isNotEmpty()) { Text("选择存档") }
                                     OutlinedButton(onClick = { archive?.let { archiveName = it.name; renamingArchive = true } }, enabled = archive != null) { Text("重命名") }
                                     OutlinedButton(onClick = { vm.setStoryMemory(story.id, false) }, enabled = enabled) { Text("关闭") }
+                                    OutlinedButton(onClick = { merging = true }, enabled = archive != null && data.memoryArchives.size > 1) { Text("合并") }
+                                    OutlinedButton(onClick = { deletingArchive = true }, enabled = archive != null) { Text("删除") }
                                 }
                             }
                         }
@@ -222,6 +226,18 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
             }
         }
     }, confirmButton = { TextButton(onClick = { picking = false }) { Text("关闭") } }, dismissButton = { TextButton(onClick = { vm.enableMemory(story.id); picking = false }) { Text("新建存档") } })
+    if (merging) AlertDialog(onDismissRequest = { merging = false }, title = { Text("合并到其他存档") }, text = {
+        Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("当前存档「${archive?.name ?: ""}」的记忆会并入所选存档，重复内容会去重。", color = Muted, fontSize = 12.sp)
+            data.memoryArchives.filter { it.id != archive?.id }.forEach { item ->
+                Row(Modifier.fillMaxWidth().clickable { archive?.let { vm.mergeArchives(it.id, item.id); merging = false } }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.name, modifier = Modifier.weight(1f), color = Ink)
+                    Text("${data.archiveMemories(item.id).size} 条", color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { merging = false }) { Text("取消") } })
+    if (deletingArchive) AlertDialog(onDismissRequest = { deletingArchive = false }, title = { Text("删除这个存档？") }, text = { Text("「${archive?.name ?: ""}」里的 ${memories.size} 条记忆与归档原文都会删除，绑定它的会话会关闭长期记忆。角色卡与聊天记录不受影响。") }, confirmButton = { TextButton(onClick = { archive?.let { vm.deleteArchive(it.id) }; deletingArchive = false }) { Text("删除", color = MaterialTheme.colorScheme.error) } }, dismissButton = { TextButton(onClick = { deletingArchive = false }) { Text("取消") } })
     if (renamingArchive) AlertDialog(onDismissRequest = { renamingArchive = false }, title = { Text("重命名存档") }, text = {
         OutlinedTextField(value = archiveName, onValueChange = { archiveName = it.take(40) }, singleLine = true, label = { Text("存档名称") })
     }, confirmButton = { TextButton(onClick = { archive?.let { vm.renameArchive(it.id, archiveName) }; renamingArchive = false }, enabled = archiveName.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(onClick = { renamingArchive = false }) { Text("取消") } })
