@@ -9,6 +9,7 @@
 - 设备交互：首页「最近聊天 · 1 段对话」卡片与 ＋ 选择角色（`output/qa/0.4.0/23-home-chat-section.png`、`28-home-scrolled.png`）；聊天房间头部、时间分隔、气泡、模型标签与输入栏（`25-chat-bubbles.png`）；会话右上角菜单含「切换到阅读模式」（`30-menu-with-switch.png`）；切换后按阅读模式渲染且 `<msg>` 标签不显示（`31-book-mode.png`）。
 - 真实 DeepSeek 抽测：聊天会话发送消息后，回复为单条 `<msg>…</msg>`（49 字，无 `<status>` 状态标签），数据库原始文本与气泡渲染一致；切回阅读模式由预设展示正则去掉标签。本轮模型选择只发 1 条，2–3 条连发与逐条动画尚未在真实模型上观察到。
 - 交付包：`release/mios-room-0.4.0-release.apk`，88,116,863 字节，SHA-256 `6ef270805414d3f6f520aaa31dbbb583301c2ba1a306b86084c67cf1a1cf37d4`，证书与 0.3.x 一致。
+- 发布：已推送 main 并创建 tag 0.4.0 与 GitHub Release：https://github.com/xfish987/mios-room/releases/tag/v0.4.0
 - 未验证：多气泡（2–3 条）真实模型行为与逐条出现动画的观感；聊天模式下的长会话性能；实体手机；备份导出/恢复演练；Embedding / 记忆摘要真实调用。
 
 ## 0.3.5 绯墨书房：小说模式与时间地点开关（2026-11-17）
@@ -158,4 +159,5 @@
 - 构建、46 项单元测试、8 项完整模拟器 UI 测试通过，Lint 0 错误（现有及版本/资源风格提示仍有警告）。末页按钮移动后额外通过 3 项导航、头像归属与空页回归测试。
 - 证据：output/qa/book-instrumentation-final.txt、book-progress-controls-test.txt、book-user-portrait.png、book-character-portrait.png、book-local-js.png、appearance-imported-font.png、appearance-imported-background.png、appearance-profile-persisted.png、book-directory.png。
 - 本轮未使用真实 API 凭据、未验证真实供应商流式调用或真实手机；APK 为本机 debug 签名开发预览。
+
 
