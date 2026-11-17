@@ -29,6 +29,7 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
     var page by remember(initialPage) { mutableIntStateOf(initialPage) }
     var selected by remember { mutableStateOf<JsonObject?>(null) }
     var selectedIndex by remember { mutableIntStateOf(-1) }
+    var regex by remember { mutableStateOf<JsonObject?>(null) }
     var notice by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -55,8 +56,8 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
             value = value.copy(book = book.changed("entries" to JsonArray(normalized))); "世界书已载入"
         }.getOrElse { it.message ?: "世界书导入失败" } }
     }
-    EditorShell(if (initialPage == 1) "世界书管理" else "角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, tabs = {
-        Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("角色", "世界书", "导出").forEachIndexed { i, title -> FilterChip(selected = page == i, onClick = { page = i }, label = { Text(title) }) } }
+    EditorShell(if (initialPage == 1) "世界书管理" else if (initialPage == 2) "角色正则" else "角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, tabs = {
+        Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("角色", "世界书", "正则", "导出").forEachIndexed { i, title -> FilterChip(selected = page == i, onClick = { page = i }, label = { Text(title) }) } }
     }) {
         if (notice.isNotBlank()) Note(notice)
         when (page) {
@@ -70,6 +71,7 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
                 Field("对话示例 · mes_example", value.examples, { value = value.copy(examples = it) }, 3)
                 Field("系统提示词 · system_prompt", value.systemPrompt, { value = value.copy(systemPrompt = it) }, 3)
                 Field("后置指令 · post_history_instructions", value.postHistoryInstructions, { value = value.copy(postHistoryInstructions = it) }, 3)
+                Field("输出格式 · output_format", value.outputFormat, { value = value.copy(outputFormat = it) }, 3)
                 Field("备选开场白（空行分隔）", value.alternateGreetings.joinToString("\n\n"), { value = value.copy(alternateGreetings = it.split("\n\n").filter(String::isNotBlank)) }, 3)
                 Field("作者备注 · creator_notes", value.creatorNotes, { value = value.copy(creatorNotes = it) }, 2)
                 Field("作者 · creator", value.creator, { value = value.copy(creator = it) })
@@ -88,12 +90,32 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
                 Button(onClick = { selectedIndex = -1; selected = buildJsonObject { put("id", WorldInfo.entries(value.book).size); put("name", "新条目"); put("enabled", true); put("content", ""); put("keys", JsonArray(emptyList())); put("position", "before_char") } }, modifier = Modifier.fillMaxWidth()) { Text("新增世界书条目") }
             }
             else -> {
+                if (page == 2) {
+                    Note("${value.regexScripts.size} 条正则随此角色卡保存，只对该角色的消息生效；展示正则不改写原始聊天，发送正则只处理出站文本，世界书内容不受影响。导出为 CCv3 的 extensions.regex_scripts。")
+                    value.regexScripts.forEach { rule ->
+                        Surface(shape = MaterialTheme.shapes.medium) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) { Text(rule.str("scriptName", "正则"), modifier = Modifier.weight(1f)); Switch(checked = !rule.bool("disabled"), onCheckedChange = { on -> value = value.copy(regexScripts = value.regexScripts.map { if (it === rule) it.changed("disabled" to JsonPrimitive(!on)) else it }) }) }
+                                TavernRegex.error(rule)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    IconButton(onClick = { regex = rule }) { Glyph("edit", "编辑角色正则 ${rule.str("scriptName")}") }
+                                    IconButton(onClick = { value = value.copy(regexScripts = value.regexScripts.filterNot { it === rule }) }) { Glyph("delete", "删除角色正则 ${rule.str("scriptName")}") }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { regex = buildJsonObject { put("id", newId()); put("scriptName", "新角色正则"); put("findRegex", "/pattern/g"); put("replaceString", ""); put("placement", JsonArray(listOf(JsonPrimitive(2)))); put("markdownOnly", true); put("runOnEdit", true) } }, modifier = Modifier.fillMaxWidth()) { Text("新增角色正则") }
+                } else {
                 Note("导出标准 Character Card V3。PNG 含 ccv3 和 chara 元数据；未识别的原始扩展字段继续保留，不自动下载远程资源。导出包含当前编辑内容。")
                 Button(onClick = { jsonExport.launch("${value.name.ifBlank { "character" }}.json") }, enabled = value.name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("导出 JSON 角色卡") }
                 OutlinedButton(onClick = { pngExport.launch("${value.name.ifBlank { "character" }}.png") }, enabled = value.name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("导出 PNG 角色卡") }
+                }
             }
         }
     }
+    regex?.let { rule -> RegexEditor(rule, { regex = null }, { changed ->
+        value = value.copy(regexScripts = if (value.regexScripts.any { it.str("id") == changed.str("id") }) value.regexScripts.map { if (it.str("id") == changed.str("id")) changed else it } else value.regexScripts + changed); regex = null
+    }, "角色正则") }
     selected?.let { entry ->
         WorldEntryEditor(entry, { selected = null }, { changed ->
             val rows = WorldInfo.entries(value.book).toMutableList()

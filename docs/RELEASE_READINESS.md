@@ -2,13 +2,15 @@
 
 ## 0.3.4 本机长期签名包（2026-11-17）
 
-- 交付 `release/mios-room-0.3.4-release.apk`：versionName 0.3.4、versionCode 8，aapt2 元数据校验一致；88,063,941 字节，SHA-256 `7a500d0581a9fc5c20b244d1bcb71ef559b2be0c9ae49ea7efa3deb5424ad29d`。
+- 交付 `release/mios-room-0.3.4-release.apk`：versionName 0.3.4、versionCode 8，aapt2 元数据校验一致；88,063,941 字节，SHA-256 `0b62de73f35e2102409541030d105ccedf4401193691c9d6813db2158eb4e87f`。
 - 沿用 0.3.1–0.3.3 本机长期 RSA 4096 签名，与 0.3.3 证书一致；证书 SHA-256 `82d7121a689afb1743b0efb969a94ad923151f38edb01080e12d9598e1af142e`，APK Signature Scheme v2 校验通过。同签名可覆盖安装、不清数据，请勿卸载。
-- 调用方已真实运行 `scripts/build-release.ps1 -LocalSigning`，包含单元测试、release 构建和 release Lint；73 项单元测试通过（0 失败 / 0 错误 / 0 跳过），Lint 0 errors / 27 warnings。
-- `mios_release_qa` 模拟器 17 项仪器测试通过，BookReaderTest 整套复跑两轮 11/11。首次冷启动整套中 `centerTapExpandsBodyAndRestoresBarsWithoutLosingScroll` 有 1 次滚动断言失败，单独复跑 3/3 通过；仍记录为既有 flaky，计数口径及原始证据见 [验收记录](VALIDATION.md)。
-- 模拟器卸载旧 debug 包后安装 release 成功，冷启动、继续故事进入阅读、RONG × Rhea 会话选项与设置页检查完成，`dumpsys package` 版本一致。调用方本轮已在安装 0.3.4 release 包的 `mios_release_qa` 模拟器上完成飞行模式离线 smoke，阅读与会话选项、离线创建角色并重启保留、预设编辑无脏标记、AI/记忆设置入口均通过。本次文档与 QA 定位修订未运行 smoke 或构建。
+- 调用方已真实运行 `scripts/build-release.ps1 -LocalSigning`，包含单元测试、release 构建和 release Lint；86 项单元测试通过（0 失败 / 0 错误 / 0 跳过），Lint 0 errors / 27 warnings。
+- `mios_release_qa` 模拟器 17 项仪器测试通过（0 失败、1 项真实 API 用例按设计跳过）。首次冷启动整套中 `centerTapExpandsBodyAndRestoresBarsWithoutLosingScroll` 曾有 1 次滚动断言失败，单独复跑 3/3 通过；记录为既有 flaky，计数口径及原始证据见 [验收记录](VALIDATION.md)。
+- 模拟器卸载旧 debug 包后安装 release 成功，冷启动、继续故事进入阅读、RONG × Rhea 会话选项与设置页检查完成，`dumpsys package` 版本一致；飞行模式离线 smoke 4 项通过。
+- 已在模拟器实测 0.3.3 → 0.3.4 覆盖安装（未卸载）：版本号更新，0.3.3 下写入的草稿保留。
+- 本轮新增：角色卡自带正则、角色卡输出格式、重写后的内置 Mio 角色卡与可折叠情景状态栏。真实 API 完成 DeepSeek 聊天验收（拉取模型 + 两轮生成 + 状态栏渲染），临时测试 key 已从设备移除。
 
-剩余发布门槛：实体手机验收；发布设备的备份导出/恢复演练（本轮未重做）；真实 AI API 验收（release 包无可用密钥，未发请求）；异机密钥恢复演练。签名延续及模拟器重装不替代这些验收，不宣称全部生产发布门槛完成。
+剩余发布门槛：实体手机验收；发布设备的备份导出/恢复演练（本轮未重做）；Embedding / 记忆摘要的真实供应商验收（本轮只有聊天 key）；异机密钥恢复演练。签名延续及模拟器重装不替代这些验收，不宣称全部生产发布门槛完成。
 
 以下保留历史记录。
 

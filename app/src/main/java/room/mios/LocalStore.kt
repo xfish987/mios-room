@@ -48,7 +48,7 @@ class LocalStore(private val context: Context) {
         val bundled = context.bundledRongPreset()
         updateUnlocked { it.withCurrentBundledPreset(bundled) }
         val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
-        updateUnlocked { it.withBundledMioAvatar(mioAvatar) }
+        updateUnlocked { it.withBundledMioAvatar(mioAvatar).withBundledMioCard() }
         updateUnlocked(LongMemory::recover)
         val config = settings.first()
         if (config.channels.isEmpty()) {

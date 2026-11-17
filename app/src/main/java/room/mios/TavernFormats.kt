@@ -21,11 +21,14 @@ object CharacterCards {
         val d = (root["data"] as? JsonObject) ?: root
         require(d.str("name").isNotBlank()) { "角色卡缺少 name" }
         return Character(name = d.str("name"), description = d.str("description"), personality = d.str("personality"), scenario = d.str("scenario"), greeting = d.str("first_mes"), examples = d.str("mes_example"),
-            systemPrompt = d.str("system_prompt"), postHistoryInstructions = d.str("post_history_instructions"), creatorNotes = d.str("creator_notes"), creator = d.str("creator"), characterVersion = d.str("character_version"), tags = d.strings("tags"), alternateGreetings = d.strings("alternate_greetings"), book = d["character_book"] as? JsonObject ?: JsonObject(emptyMap()), cardData = d,
-            avatarPng = if (png) Base64.getEncoder().encodeToString(stripCardChunks(bytes)) else "")
+            systemPrompt = d.str("system_prompt"), postHistoryInstructions = d.str("post_history_instructions"), creatorNotes = d.str("creator_notes"), creator = d.str("creator"), characterVersion = d.str("character_version"), tags = d.strings("tags"), alternateGreetings = d.strings("alternate_greetings"), book = d["character_book"] as? JsonObject ?: JsonObject(emptyMap()),
+            regexScripts = ((d["extensions"] as? JsonObject)?.get("regex_scripts") as? JsonArray)?.map { val r = it.jsonObject; if (r.str("id").isBlank()) r.changed("id" to JsonPrimitive(newId())) else r } ?: emptyList(),
+            outputFormat = (d["extensions"] as? JsonObject)?.str("output_format").orEmpty(),
+            cardData = d, avatarPng = if (png) Base64.getEncoder().encodeToString(stripCardChunks(bytes)) else "")
     }
     fun json(c: Character): String {
-        val data = c.cardData.changed("name" to JsonPrimitive(c.name), "description" to JsonPrimitive(c.description), "personality" to JsonPrimitive(c.personality), "scenario" to JsonPrimitive(c.scenario), "first_mes" to JsonPrimitive(c.greeting), "mes_example" to JsonPrimitive(c.examples), "system_prompt" to JsonPrimitive(c.systemPrompt), "post_history_instructions" to JsonPrimitive(c.postHistoryInstructions), "creator_notes" to JsonPrimitive(c.creatorNotes), "creator" to JsonPrimitive(c.creator), "character_version" to JsonPrimitive(c.characterVersion), "tags" to JsonArray(c.tags.map(::JsonPrimitive)), "alternate_greetings" to JsonArray(c.alternateGreetings.map(::JsonPrimitive)), "character_book" to c.book)
+        val extensions = (c.cardData["extensions"] as? JsonObject ?: JsonObject(emptyMap())).changed("regex_scripts" to JsonArray(c.regexScripts), "output_format" to JsonPrimitive(c.outputFormat))
+        val data = c.cardData.changed("name" to JsonPrimitive(c.name), "description" to JsonPrimitive(c.description), "personality" to JsonPrimitive(c.personality), "scenario" to JsonPrimitive(c.scenario), "first_mes" to JsonPrimitive(c.greeting), "mes_example" to JsonPrimitive(c.examples), "system_prompt" to JsonPrimitive(c.systemPrompt), "post_history_instructions" to JsonPrimitive(c.postHistoryInstructions), "creator_notes" to JsonPrimitive(c.creatorNotes), "creator" to JsonPrimitive(c.creator), "character_version" to JsonPrimitive(c.characterVersion), "tags" to JsonArray(c.tags.map(::JsonPrimitive)), "alternate_greetings" to JsonArray(c.alternateGreetings.map(::JsonPrimitive)), "character_book" to c.book, "extensions" to extensions)
         return buildJsonObject { put("spec", "chara_card_v3"); put("spec_version", "3.0"); put("data", data) }.toString()
     }
     private val signature = byteArrayOf(-119,80,78,71,13,10,26,10)

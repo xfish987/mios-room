@@ -166,8 +166,12 @@ import kotlinx.coroutines.launch
                 Text("故事还未落笔。\n写下你的第一句回应。", fontFamily = RoomSerif, fontSize = 18.sp, lineHeight = 32.sp, color = Muted)
             } else {
                 val text = if (message.status == "running" && generating) live.ifBlank { message.text } else message.text
-                val readable = remember(text, preset.regexScripts, persona?.name, character.name, messages.size, message.edited) {
-                    TavernRegex.apply(text, preset.regexScripts, if (message.role == "user") 1 else 2, true, messages.lastIndex - index, edited = message.edited, macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我"))))
+                val readable = remember(text, preset.regexScripts, character.id, character.regexScripts, persona?.name, character.name, messages.size, message.edited) {
+                    val placement = if (message.role == "user") 1 else 2
+                    val depth = messages.lastIndex - index
+                    val macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我")))
+                    val byPreset = TavernRegex.apply(text, preset.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
+                    TavernRegex.apply(byPreset, character.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
                 }
                 BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating)
             }

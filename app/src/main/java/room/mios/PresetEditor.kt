@@ -81,11 +81,11 @@ import kotlinx.serialization.json.*
     regex?.let { rule -> RegexEditor(rule, { regex = null }, { changed -> value = value.copy(regexScripts = if (value.regexScripts.any { it.str("id") == changed.str("id") }) value.regexScripts.map { if (it.str("id") == changed.str("id")) changed else it } else value.regexScripts + changed); regex = null }) }
 }
 
-@Composable fun RegexEditor(original: JsonObject, onClose: () -> Unit, onSave: (JsonObject) -> Unit) {
+@Composable fun RegexEditor(original: JsonObject, onClose: () -> Unit, onSave: (JsonObject) -> Unit, title: String = "预设正则") {
     var v by remember { mutableStateOf(original) }
     var test by remember { mutableStateOf("") }
     fun str(key: String, text: String) { v = v.changed(key to JsonPrimitive(text)) }
-    EditorShell("预设正则", v != original, onClose, { onSave(v) }, v.str("scriptName").isNotBlank() && TavernRegex.error(v) == null) {
+    EditorShell(title, v != original, onClose, { onSave(v) }, v.str("scriptName").isNotBlank() && TavernRegex.error(v) == null) {
         Field("名称 · scriptName", v.str("scriptName"), { str("scriptName", it) })
         Field("查找 · findRegex", v.str("findRegex"), { str("findRegex", it) }, 3)
         TavernRegex.error(v)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
