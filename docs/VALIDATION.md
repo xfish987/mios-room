@@ -1,6 +1,17 @@
 # 开发预览验收
 
+## 0.4.6 会话切换、预设锁定与先回应（2026-11-17）
+
+- 模式切换改为会话切换：`latestSession()` 取同角色、同类型里最近的一段；不存在则新建。实测从聊天「回到阅读」打开了新建的阅读会话，数据库里原聊天仍为 `mode=chat, preset=mio-chat-v1`，新会话为 `mode=book, preset=rong-rhea-v8`（`output/qa/0.4.6/10-back-to-reading.png`）。
+- 聊天预设锁定：`withCurrentBundledPreset` 启动时把历史聊天会话的预设修正为 `mio-chat-v1`；故事设置里聊天会话只列聊天预设。单元测试 `chatStoriesAreLockedToTheChatPreset`、`latestSessionPicksTheMostRecentOfEachKind`。
+- 「先回应」条目放在 chatHistory 之后、节奏提醒之前；结尾提醒补「先回答对方这一条，不要答非所问」。真实 DeepSeek：问「明天几点关门」→「明天我轮休，不开。」（`12-relevance.png`）。
+- 多条气泡闪烁：生成时已显示过的回复不再在结束时重播（`streamedIds`），只有未展示过的才逐条揭示。
+- 110 项单元测试通过；Lint 0 errors / 27 warnings；签名校验。
+- 交付包：`release/mios-room-0.4.6-release.apk`，88,118,507 字节，SHA-256 `45b04c761a52452a52c1bc459dcc0d6febc4b60164bd7e82df8d62d41145c8d1`。
+- 未验证：气泡闪烁未逐帧录屏；相关性受模型影响。
+
 ## 0.4.5 会话管理、键盘与历史重放（2026-11-17）
+ 会话管理、键盘与历史重放（2026-11-17）
 
 - 会话管理改为「聊天 / 故事」页签，按钮随页签切换新建类型；实测 1 段聊天 / 0 段故事时页签数量正确，空分区显示提示（`output/qa/0.4.5/14-manager-tabs.png`、`20-manager-final.png`）。
 - 聊天页根布局加 `imePadding`：键盘弹出后输入栏位于键盘上方（`10-keyboard.png`）。

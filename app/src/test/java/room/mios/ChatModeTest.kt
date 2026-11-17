@@ -25,20 +25,28 @@ class ChatModeTest {
         assertEquals("我把伞靠在门边。", bubbles.single().text)
     }
 
-    @Test fun switchingModeAlsoSwitchesAndRestoresPreset() {
-        val book = Story(characterId = "c", title = "书页", presetId = BUNDLED_RONG_ID)
-        val chat = book.switchedMode(CHAT_PRESET_ID)
-        assertEquals("chat", chat.mode)
-        assertEquals(CHAT_PRESET_ID, chat.presetId)
-        assertEquals(BUNDLED_RONG_ID, chat.bookPresetId)
-        val back = chat.switchedMode(CHAT_PRESET_ID)
-        assertEquals("book", back.mode)
-        assertEquals(BUNDLED_RONG_ID, back.presetId)
-        assertEquals("", back.bookPresetId)
-        val legacyChat = Story(characterId = "c", title = "旧聊天", mode = "chat", presetId = CHAT_PRESET_ID)
-        assertEquals(BUNDLED_RONG_ID, legacyChat.switchedMode(CHAT_PRESET_ID).presetId)
-        val noChatPreset = book.switchedMode(null)
-        assertEquals(BUNDLED_RONG_ID, noChatPreset.presetId)
+    @Test fun latestSessionPicksTheMostRecentOfEachKind() {
+        val chatOld = Story(characterId = "c", title = "聊天旧", mode = "chat", updated = 100)
+        val chatNew = Story(characterId = "c", title = "聊天新", mode = "chat", updated = 300)
+        val bookOld = Story(characterId = "c", title = "故事旧", updated = 200)
+        val other = Story(characterId = "x", title = "别的人", updated = 900)
+        val stories = listOf(chatOld, chatNew, bookOld, other)
+        assertEquals("聊天新", latestSession(stories, "c", chat = true)?.title)
+        assertEquals("故事旧", latestSession(stories, "c", chat = false)?.title)
+        assertNull(latestSession(stories, "c2", chat = false))
+        assertNull(latestSession(listOf(bookOld), "c", chat = true))
+    }
+
+    @Test fun chatStoriesAreLockedToTheChatPreset() {
+        val chat = chatPreset()
+        val stories = listOf(
+            Story(characterId = "c", title = "聊天", mode = "chat", presetId = BUNDLED_RONG_ID),
+            Story(characterId = "c", title = "故事", presetId = BUNDLED_RONG_ID)
+        )
+        val data = AppData(presets = listOf(defaultPreset().copy(id = BUNDLED_RONG_ID), chat), stories = stories, bundledPresetVersion = 0)
+            .withCurrentBundledPreset(TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID), chat)
+        assertEquals(CHAT_PRESET_ID, data.stories.first { it.title == "聊天" }.presetId)
+        assertEquals(BUNDLED_RONG_ID, data.stories.first { it.title == "故事" }.presetId)
     }
 
     @Test fun stampedLinesBecomeSeparateBubblesWithStoryTime() {
@@ -95,7 +103,7 @@ class ChatModeTest {
         val main = preset.entries.first { it.id == "main" }
         assertTrue(main.content.contains("从没见过面"))
         assertTrue(main.content.contains("第一人称"))
-        listOf("chat-time", "chat-persona", "chat-mood", "chat-format", "chat-example").forEach { id -> assertTrue("missing $id", preset.entries.any { it.id == id }) }
+        listOf("chat-time", "chat-persona", "chat-mood", "chat-format", "chat-example", "chat-reply").forEach { id -> assertTrue("missing $id", preset.entries.any { it.id == id }) }
         assertTrue(preset.entries.first { it.id == "chat-format" }.content.contains("[10-16 21:06]"))
         assertTrue(preset.entries.first { it.id == "chat-mood" }.content.contains("4–5 条"))
         assertFalse(preset.entries.any { it.id == "dialogueExamples" })
@@ -157,10 +165,11 @@ class ChatModeTest {
         val chat = chatPreset().copy(id = CHAT_PRESET_ID)
         val data = AppData().withCurrentBundledPreset(rong, chat)
         assertEquals(listOf(BUNDLED_RONG_ID, CHAT_PRESET_ID), data.presets.map { it.id })
-        assertEquals(16, data.bundledPresetVersion)
+        assertEquals(17, data.bundledPresetVersion)
         assertEquals(data, data.withCurrentBundledPreset(rong, chat))
     }
 }
+
 
 
 

@@ -49,10 +49,15 @@ internal fun ChatRoom(
     // Only a reply produced in this visit is revealed bubble by bubble; history is shown at once.
     val tail = messages.lastOrNull()
     val initialIds = remember(story.id) { messages.map { it.id }.toSet() }
+    val streamedIds = remember(story.id) { mutableStateMapOf<String, Boolean>() }
     var revealed by remember(tail?.id, tail?.text) { mutableIntStateOf(Int.MAX_VALUE) }
+    LaunchedEffect(tail?.id, generating, tail?.status) {
+        val last = tail ?: return@LaunchedEffect
+        if (generating && last.status == "running") streamedIds[last.id] = true
+    }
     LaunchedEffect(tail?.id, tail?.text) {
         val last = tail ?: return@LaunchedEffect
-        if (last.role != "assistant" || last.id in initialIds) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
+        if (last.role != "assistant" || last.id in initialIds || streamedIds[last.id] == true) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user", seed = last.id.hashCode())
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
@@ -61,6 +66,7 @@ internal fun ChatRoom(
             delay((next.pauseMs + ChatBubbles.typingMs(next.text)).toLong())
             revealed++
         }
+        streamedIds[last.id] = true
     }
 
     val entries = remember(messages, live, generating, revealed) {
@@ -178,6 +184,7 @@ private fun TypingRow() {
         }
     }
 }
+
 
 
 

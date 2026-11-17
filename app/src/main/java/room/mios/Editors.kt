@@ -127,7 +127,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         item { Text("用户角色", fontSize = 14.sp, color = Muted) }
         items(data.personas) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(personaId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.personaId == p.id, onClick = { vm.updateStory(story.id) { it.copy(personaId = p.id) } }); Text(p.name) } }
         item { Text("提示词预设", fontSize = 14.sp, color = Muted) }
-        items(data.presets) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id) } }); Text(p.name, modifier = Modifier.weight(1f)) } }
+        val presetChoices = if (story.mode == "chat") data.presets.filter { it.id == CHAT_PRESET_ID } else data.presets
+        if (story.mode == "chat") item { Note("聊天模式固定使用聊天预设；其他预设只在阅读模式选择。") }
+        items(presetChoices) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id) } }); Text(p.name, modifier = Modifier.weight(1f)) } }
         item { Row(verticalAlignment = Alignment.CenterVertically) { Text("置顶故事", modifier = Modifier.weight(1f)); Switch(checked = story.pinned, onCheckedChange = { value -> vm.updateStory(story.id) { it.copy(pinned = value) } }) } }
         item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = RoomSerif, fontSize = 23.sp); Note("${memories.size} 条本地记忆。编辑或删除来源消息，会同步移除关联记忆。") }
         item { OutlinedButton(onClick = { editingMemory = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth()) { Text("新增记忆") } }
@@ -138,3 +140,4 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     editingMemory?.let { m -> TextEditorDialog("编辑记忆", m.content, onClose = { editingMemory = null }, onSave = { vm.saveMemory(m.copy(content = it)); editingMemory = null }) }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("删除这段故事？") }, text = { Text("聊天记录和这段故事的记忆都会从本机移除。角色档案仍会保留。") }, confirmButton = { TextButton(onClick = onDelete) { Text("删除") } }, dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
 }
+

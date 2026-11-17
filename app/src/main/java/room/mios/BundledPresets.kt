@@ -20,7 +20,7 @@ fun Context.bundledChatPreset(): Preset = assets.open("presets/mio-chat.json").b
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
 fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): AppData {
-    if (bundledPresetVersion >= 16) return this
+    if (bundledPresetVersion >= 17) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
     val merged = when {
         current == null -> bundled
@@ -54,6 +54,8 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
             preset
         }
     }
+    val hasChat = chat != null || presets.any { it.id == CHAT_PRESET_ID }
+    val locked = stories.map { story -> if (story.mode == "chat" && hasChat && story.presetId != CHAT_PRESET_ID) story.copy(presetId = CHAT_PRESET_ID) else story }
     val retained = presets.filterNot { it.id == "gentle" }.map { if (it.id == BUNDLED_RONG_ID) merged else it }
     var next = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained
     if (chat != null) {
@@ -69,10 +71,11 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
     }
     return copy(
         presets = next,
-        stories = stories.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 16
+        stories = locked.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
+        bundledPresetVersion = 17
     )
 }
+
 
 
 

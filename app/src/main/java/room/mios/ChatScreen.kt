@@ -83,7 +83,12 @@ import kotlinx.coroutines.launch
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("这一段故事", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 8.dp))
-            MenuRow(if (story.mode == "chat") "book" else "chat", if (story.mode == "chat") "切换到阅读模式" else "切换到聊天模式", if (story.mode == "chat") "按阅读方案逐页排版" else "气泡对话，更接近日常发消息的节奏") { menu = false; vm.updateStory(story.id) { it.switchedMode(data.presets.firstOrNull { preset -> preset.id == CHAT_PRESET_ID }?.id) } }
+            val inChat = story.mode == "chat"
+            MenuRow(if (inChat) "book" else "chat", if (inChat) "回到阅读" else "去聊天", if (inChat) "打开这位角色最近的一段故事" else "打开最近聊天，没有就新建一段") {
+                menu = false
+                val target = latestSession(data.stories, story.characterId, chat = !inChat)
+                if (target != null) onOpenStory(target.id) else if (inChat) vm.newStory(character, open = onOpenStory) else vm.newStory(character, mode = "chat", open = onOpenStory)
+            }
             listOf("conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), "reading" to ("reading" to "阅读外观"), "memory" to ("memory" to "记忆管理")).forEach { (destination, item) ->
                 MenuRow(item.first, item.second, when (destination) {
                     "conversations" -> "新建、切换与整理会话"
@@ -287,4 +292,5 @@ import kotlinx.coroutines.launch
         }
     }
 }
+
 

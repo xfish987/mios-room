@@ -303,13 +303,10 @@ fun sampleData(): AppData {
     )
 }
 
-/** Switch presentation mode and keep the presets in sync: chat mode always uses the chat preset. */
-fun Story.switchedMode(chatPresetId: String?): Story = if (mode == "chat") {
-    val fallback = if (presetId == CHAT_PRESET_ID) BUNDLED_RONG_ID else presetId
-    copy(mode = "book", presetId = bookPresetId.ifBlank { fallback }, bookPresetId = "")
-} else {
-    copy(mode = "chat", bookPresetId = presetId, presetId = chatPresetId ?: presetId)
-}
+/** The most recently opened session of one kind for a character; chats and stories never convert into each other. */
+fun latestSession(stories: List<Story>, characterId: String, chat: Boolean): Story? =
+    stories.filter { it.characterId == characterId && (it.mode == "chat") == chat }
+        .maxByOrNull { maxOf(it.updated, it.lastOpened) }
 
 /** Fill the bundled character once, without changing a user's chosen portrait or restoring deleted characters. */
 fun AppData.withBundledMioAvatar(avatar: String): AppData = if (bundledMioAvatarVersion >= 1) this else copy(
@@ -354,4 +351,5 @@ fun AppData.withBundledMioCard(): AppData {
         bundledMioCardVersion = 2,
     )
 }
+
 
