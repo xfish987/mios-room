@@ -32,13 +32,18 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
     var source by remember { mutableStateOf<Memory?>(null) }
     var model by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<MemorySegment?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var renamingArchive by remember { mutableStateOf(false) }
+    var archiveName by remember { mutableStateOf("") }
     val busy by vm.memoryBusy.collectAsStateWithLifecycle()
     val jobStory by vm.memoryJobStory.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
     val notice by vm.notice.collectAsStateWithLifecycle()
     val enabled = story.memoryEnabled ?: config.memoryEnabled
-    val segments = data.memorySegments.filter { it.storyId == story.id }.sortedBy { it.ordinal }
-    val memories = data.memories.filter { it.storyId == story.id }
+    val archiveId = archiveId(story)
+    val archive = data.memoryArchives.firstOrNull { it.id == archiveId }
+    val segments = data.archiveSegments(archiveId).sortedBy { it.ordinal }
+    val memories = data.archiveMemories(archiveId)
     val runs = data.memoryRuns.filter { it.storyId == story.id }.sortedByDescending { it.created }
     val archived = segments.filter { it.status != "stale" }.flatMap { it.sources }.distinctBy { it.id }.size
     val summarized = segments.filter { it.status == "complete" }.flatMap { it.sources }.distinctBy { it.id }.size
@@ -54,8 +59,21 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                     if (notice.isNotBlank()) Text(notice, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                 }
                 if (tab == "overview") {
-                    item { ToggleRow("为这段故事启用长期记忆", enabled) { vm.setStoryMemory(story.id, it) } }
-                    item { ToggleRow("自动整理较早对话", config.memoryAutoOrganize) { vm.saveSettings(config.copy(memoryAutoOrganize = it), null, null) }; Note("开启后，每次回复完成会自动归档并整理较早的对话；总结与向量保存在本机，只有整理和补齐向量时才调用 API。") }
+                    item {
+                        Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(if (enabled) "当前存档：${archive?.name ?: "未命名存档"}" else "长期记忆未启用", color = Ink, fontFamily = RoomSerif, fontSize = 18.sp)
+                                Text("第 ${data.memoryArchives.size} 个存档 · ${memories.size} 条记忆 · 存档可在会话之间共用", color = Muted, fontSize = 12.sp)
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { vm.enableMemory(story.id) }, enabled = !enabled) { Text("启动记忆") }
+                                    OutlinedButton(onClick = { picking = true }, enabled = data.memoryArchives.isNotEmpty()) { Text("选择存档") }
+                                    OutlinedButton(onClick = { archive?.let { archiveName = it.name; renamingArchive = true } }, enabled = archive != null) { Text("重命名") }
+                                    OutlinedButton(onClick = { vm.setStoryMemory(story.id, false) }, enabled = enabled) { Text("关闭") }
+                                }
+                            }
+                        }
+                    }
+                    item { ToggleRow("自动整理较早对话", config.memoryAutoOrganize) { vm.saveSettings(config.copy(memoryAutoOrganize = it), null, null) }; Note("开启后，进入会话或回复完成时会自动归档并整理较早的对话；总结与向量保存在本机，只有整理和补齐向量时才调用 API。") }
                     item {
                         Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -192,6 +210,21 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
             }
         }, confirmButton = { TextButton(onClick = { viewing = null }) { Text("关闭") } })
     }
+    if (picking) AlertDialog(onDismissRequest = { picking = false }, title = { Text("选择记忆存档") }, text = {
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (data.memoryArchives.isEmpty()) Text("还没有存档。点「启动记忆」会新建第一个存档。", color = Muted)
+            data.memoryArchives.forEach { item ->
+                val count = data.archiveMemories(item.id).size
+                Row(Modifier.fillMaxWidth().clickable { vm.activateArchive(story.id, item.id); picking = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = item.id == archiveId, onClick = { vm.activateArchive(story.id, item.id); picking = false })
+                    Column(Modifier.weight(1f)) { Text(item.name, color = Ink); Text("$count 条记忆", color = Muted, fontSize = 12.sp) }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { picking = false }) { Text("关闭") } }, dismissButton = { TextButton(onClick = { vm.enableMemory(story.id); picking = false }) { Text("新建存档") } })
+    if (renamingArchive) AlertDialog(onDismissRequest = { renamingArchive = false }, title = { Text("重命名存档") }, text = {
+        OutlinedTextField(value = archiveName, onValueChange = { archiveName = it.take(40) }, singleLine = true, label = { Text("存档名称") })
+    }, confirmButton = { TextButton(onClick = { archive?.let { vm.renameArchive(it.id, archiveName) }; renamingArchive = false }, enabled = archiveName.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(onClick = { renamingArchive = false }) { Text("取消") } })
     if (model) LongMemoryModelEditor(config, vm) { model = false }
 }
 

@@ -31,12 +31,13 @@ class LongMemoryRunner(
     suspend fun organize(storyId: String, force: Boolean = true, retry: Boolean = false) = lock.withLock {
         paused = false
         archive(storyId, force)
-        if (retry) update { data -> data.copy(memorySegments = data.memorySegments.map { if (it.storyId == storyId && it.status in setOf("error", "pending")) it.copy(status = "pending", attempts = 0, nextRetry = 0, error = "") else it }) }
+        if (retry) update { data -> val a = data.stories.find { it.id == storyId }?.let { archiveId(it) }; data.copy(memorySegments = data.memorySegments.map { if ((a != null && it.archiveId.ifBlank { it.storyId } == a) && it.status in setOf("error", "pending")) it.copy(status = "pending", attempts = 0, nextRetry = 0, error = "") else it }) }
         while (!paused && !chatBusy()) {
             val data = read(); val story = data.stories.find { it.id == storyId } ?: break
             val config = settings()
             if (!(story.memoryEnabled ?: config.memoryEnabled)) break
-            val segment = data.memorySegments.filter { it.storyId == storyId && it.status in setOf("pending", "error") && it.attempts < 5 && it.nextRetry <= System.currentTimeMillis() }.minByOrNull { it.created } ?: break
+            val archive = archiveId(story)
+            val segment = data.memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archive && it.status in setOf("pending", "error") && it.attempts < 5 && it.nextRetry <= System.currentTimeMillis() }.minByOrNull { it.created } ?: break
             val summaryConfig = if (config.summaryUseChatModel) config else config.copy(baseUrl = config.summaryUrl, model = config.summaryModel)
             val key = secret(if (config.summaryUseChatModel) "channel_${config.activeChannelId}" else "summary")
             if (key.isBlank() || summaryConfig.model.isBlank()) {

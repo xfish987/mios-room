@@ -198,10 +198,52 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         notice.value = "已存为本地记忆"
     }
     fun saveMemory(memory: Memory) = action {
-        store.update { data -> if (data.memories.any { it.id == memory.id }) LongMemory.revise(data, memory) else { require(memory.content.isNotBlank() && data.stories.any { it.id == memory.storyId }); data.copy(memories = data.memories + memory.copy(kind = "manual", manual = true, vector = emptyList(), fingerprint = "", vectorHash = "")) } }
+        store.update { data ->
+            if (data.memories.any { it.id == memory.id }) LongMemory.revise(data, memory)
+            else {
+                require(memory.content.isNotBlank() && data.stories.any { it.id == memory.storyId })
+                val archive = data.stories.find { it.id == memory.storyId }?.let { archiveId(it) }.orEmpty()
+                data.copy(memories = data.memories + memory.copy(kind = "manual", manual = true, archiveId = archive, vector = emptyList(), fingerprint = "", vectorHash = ""))
+            }
+        }
+        if (memory.content.isNotBlank()) memoryRunner.index(memory.storyId)
     }
     fun deleteMemory(id: String) = action { store.update { it.copy(memories = it.memories.filterNot { m -> m.id == id }) } }
     fun setStoryMemory(id: String, enabled: Boolean) { if (!enabled && memoryJobStory.value == id) memoryRunner.pause(); updateStory(id) { it.copy(memoryEnabled = enabled) } }
+    /** Turn memory on for a story: reuse its archive, or create the next numbered archive and adopt its legacy records. */
+    fun enableMemory(id: String) = action {
+        store.update { data ->
+            val story = data.stories.find { it.id == id } ?: return@update data
+            val existing = data.memoryArchives.firstOrNull { it.id == story.memoryArchiveId }
+            if (existing != null) return@update data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true) else it })
+            val archive = MemoryArchive(name = "存档 ${data.memoryArchives.size + 1}", storyId = id)
+            val taggedMemories = data.memories.map { if (it.storyId == id && it.archiveId.isBlank()) it.copy(archiveId = archive.id) else it }
+            val taggedSegments = data.memorySegments.map { if (it.storyId == id && it.archiveId.isBlank()) it.copy(archiveId = archive.id) else it }
+            data.copy(memoryArchives = data.memoryArchives + archive, memories = taggedMemories, memorySegments = taggedSegments, stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true, memoryArchiveId = archive.id) else it })
+        }
+    }
+    fun activateArchive(id: String, archiveId: String) = action {
+        store.update { data -> if (data.memoryArchives.none { it.id == archiveId }) data else data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true, memoryArchiveId = archiveId) else it }) }
+    }
+    fun renameArchive(archiveId: String, name: String) = action {
+        require(name.isNotBlank())
+        store.update { data -> data.copy(memoryArchives = data.memoryArchives.map { if (it.id == archiveId) it.copy(name = name.trim().take(40)) else it }) }
+    }
+    /** Called when a session opens: keep archives/index fresh without waiting for the next send. */
+    fun onStoryOpened(id: String) = action {
+        val story = data.value.stories.find { it.id == id } ?: return@action
+        val config = settings.value
+        if (!(story.memoryEnabled ?: config.memoryEnabled) || memoryBusy.value) return@action
+        if (story.memoryArchiveId.isBlank()) enableMemory(id)
+        memoryBusy.value = true; memoryJobStory.value = id
+        try {
+            memoryRunner.archive(id, force = false)
+            val pending = store.data.first().memorySegments.count { it.archiveId.ifBlank { it.storyId } == archiveId(story) && it.status in setOf("pending", "error") }
+            if (pending > 0 && config.memoryAutoOrganize) memoryRunner.organize(id, force = false) else memoryRunner.index(id)
+        } catch (e: Exception) {
+            notice.value = e.message ?: "记忆整理未完成，原文已保留"
+        } finally { memoryBusy.value = false; memoryJobStory.value = null }
+    }
     fun archiveMemory(id: String) = action { memoryRunner.archive(id); notice.value = "已无损归档到本机，未调用 API" }
     fun pauseMemory() { memoryRunner.pause(); notice.value = "正在暂停整理，已有结果和原文会保留" }
     fun organizeMemory(id: String, force: Boolean = true, retry: Boolean = false) {

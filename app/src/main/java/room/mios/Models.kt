@@ -37,6 +37,7 @@ fun newId() = UUID.randomUUID().toString()
     val updated: Long = System.currentTimeMillis(), val pinned: Boolean = false,
     val lastOpened: Long = 0,
     val memoryEnabled: Boolean? = null,
+    val memoryArchiveId: String = "",
     val mode: String = "book",
     val bookPresetId: String = "",
     val created: Long = 0,
@@ -50,13 +51,19 @@ fun newId() = UUID.randomUUID().toString()
     val valid: Boolean = true, val disabled: Boolean = false, val manual: Boolean = true,
     val factType: String = "", val subject: String = "", val predicate: String = "", val evidence: String = "", val verifiedEvidence: Boolean = false,
     val segmentIds: List<String> = emptyList(), val created: Long = System.currentTimeMillis(),
+    val archiveId: String = "",
 )
+@Serializable data class MemoryArchive(
+    val id: String = newId(), val name: String = "存档", val storyId: String = "", val created: Long = System.currentTimeMillis(),
+)
+
 @Serializable data class AppData(
     val version: Int = 1, val characters: List<Character> = emptyList(),
     val personas: List<Persona> = listOf(Persona("self", "我", "由我决定自己的言行，不代替我做选择。")),
     val presets: List<Preset> = listOf(defaultPreset()), val stories: List<Story> = emptyList(),
     val memories: List<Memory> = emptyList(),
     val memorySegments: List<MemorySegment> = emptyList(), val memoryRuns: List<MemoryRun> = emptyList(),
+    val memoryArchives: List<MemoryArchive> = emptyList(),
     val avatarLibrary: List<String> = emptyList(),
     val characterOrder: List<String> = emptyList(),
     val characterSort: String = "manual",

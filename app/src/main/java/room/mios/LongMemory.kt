@@ -9,7 +9,7 @@ import kotlin.math.ln
 @Serializable data class MemorySegment(
     val id: String = newId(), val storyId: String, val ordinal: Long, val sources: List<MemorySource>, val sourceHash: String,
     val rawText: String, val status: String = "pending", val summary: String = "", val attempts: Int = 0,
-    val nextRetry: Long = 0, val error: String = "", val rejectedFacts: Int = 0, val created: Long = System.currentTimeMillis()
+    val nextRetry: Long = 0, val error: String = "", val rejectedFacts: Int = 0, val created: Long = System.currentTimeMillis(), val archiveId: String = ""
 )
 @Serializable data class MemoryHit(val id: String, val title: String, val kind: String, val content: String, val sourceIds: List<String>, val sourceSeqs: List<Long>, val score: Double = 0.0, val manual: Boolean = false)
 @Serializable data class MemoryRun(
@@ -51,7 +51,8 @@ object LongMemory {
     fun archive(data: AppData, storyId: String, config: Settings, force: Boolean = false): AppData {
         val story = data.stories.find { it.id == storyId } ?: return data
         val eligible = (if (force) story.messages else story.messages.dropLast(6)).filter { it.status == "complete" && it.text.isNotBlank() }
-        val covered = data.memorySegments.filter { it.storyId == storyId && it.status != "stale" }.flatMap { it.sources }.map { it.id to it.hash }.toSet()
+        val archive = archiveId(story)
+        val covered = data.memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archive && it.status != "stale" }.flatMap { it.sources }.map { it.id to it.hash }.toSet()
         val uncovered = eligible.filter { source(it).let { s -> (s.id to s.hash) !in covered } }
         if (!force && uncovered.sumOf { it.text.length } < config.memoryChunkChars) return data
         val segments = data.memorySegments.toMutableList(); val memories = data.memories.toMutableList()
@@ -59,11 +60,11 @@ object LongMemory {
         fun flush() {
             if (text.isEmpty()) return
             val raw = text.toString(); val snapshot = sources.toList(); val fingerprint = hash(codec.encodeToString(snapshot) + ":$chunkStart:" + raw)
-            val old = segments.firstOrNull { it.storyId == storyId && it.sourceHash == fingerprint }
+            val old = segments.firstOrNull { it.archiveId.ifBlank { it.storyId } == archive && it.sourceHash == fingerprint }
             if (old == null) {
-                val segment = MemorySegment(storyId = storyId, ordinal = snapshot.first().sequence, sources = snapshot, sourceHash = fingerprint, rawText = raw)
+                val segment = MemorySegment(storyId = storyId, ordinal = snapshot.first().sequence, sources = snapshot, sourceHash = fingerprint, rawText = raw, archiveId = archive)
                 segments += segment
-                memories += Memory(storyId = storyId, content = raw, sourceIds = snapshot.map { it.id }, sources = snapshot, kind = "raw", title = "对话原文 · ${segment.ordinal}", segmentId = segment.id, sourceHash = fingerprint, manual = false)
+                memories += Memory(storyId = storyId, content = raw, sourceIds = snapshot.map { it.id }, sources = snapshot, kind = "raw", title = "对话原文 · ${segment.ordinal}", segmentId = segment.id, sourceHash = fingerprint, manual = false, archiveId = archive)
             } else if (old.status == "stale") {
                 segments[segments.indexOf(old)] = old.copy(status = "pending", attempts = 0, nextRetry = 0, error = "")
                 memories.indices.filter { memories[it].segmentId == old.id && memories[it].kind == "raw" }.forEach { memories[it] = memories[it].copy(valid = true) }
@@ -112,7 +113,7 @@ object LongMemory {
         if (segment.status == "stale" || !validSources(story, segment.sources)) return data.copy(memorySegments = data.memorySegments.map { if (it.id == segmentId) it.copy(status = "stale") else it }, memories = data.memories.map { if (it.segmentId == segmentId) it.copy(valid = false, vector = emptyList()) else it })
         if (segment.status == "complete") return data
         val ids = segment.sources.map { it.id }.toSet()
-        fun record(kind: String, title: String, content: String, sources: List<MemorySource>) = Memory(storyId = story.id, content = content, sourceIds = sources.map { it.id }, sources = sources, kind = kind, title = title, segmentId = segmentId, sourceHash = segment.sourceHash, manual = false)
+        fun record(kind: String, title: String, content: String, sources: List<MemorySource>) = Memory(storyId = story.id, content = content, sourceIds = sources.map { it.id }, sources = sources, kind = kind, title = title, segmentId = segmentId, sourceHash = segment.sourceHash, manual = false, archiveId = segment.archiveId.ifBlank { segment.storyId })
         val generated = mutableListOf(record("summary", result.title, result.summary, segment.sources))
         result.events.filter { event -> event.sourceIds.all { it in ids } }.forEach { event -> generated += record("event", event.title, event.content, segment.sources.filter { it.id in event.sourceIds }) }
         val verified = result.facts.filter { fact -> fact.sourceId in ids && story.messages.any { it.id == fact.sourceId && it.text.contains(fact.evidence) } && segment.rawText.contains(fact.evidence) }
@@ -121,16 +122,18 @@ object LongMemory {
     }
 
     fun buildChapters(data: AppData, storyId: String): AppData {
-        val groups = data.memorySegments.filter { it.storyId == storyId && it.status == "complete" }.sortedWith(compareBy<MemorySegment> { it.ordinal }.thenBy { it.created }).chunked(5).filter { it.size == 5 }
+        val story = data.stories.find { it.id == storyId } ?: return data
+        val archive = archiveId(story)
+        val groups = data.memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archive && it.status == "complete" }.sortedWith(compareBy<MemorySegment> { it.ordinal }.thenBy { it.created }).chunked(5).filter { it.size == 5 }
         val expected = mutableSetOf<String>(); val memories = data.memories.toMutableList()
         groups.forEachIndexed { index, group ->
             val fingerprint = hash(codec.encodeToString(group.map { it.sourceHash to it.summary })); expected += fingerprint
-            if (memories.none { it.storyId == storyId && it.kind == "chapter" && it.sourceHash == fingerprint && it.valid }) {
+            if (memories.none { it.archiveId.ifBlank { it.storyId } == archive && it.kind == "chapter" && it.sourceHash == fingerprint && it.valid }) {
                 val sources = group.flatMap { it.sources }.distinctBy { it.id }
-                memories += Memory(storyId = storyId, content = group.mapIndexed { i, segment -> "${i + 1}. ${segment.summary}" }.joinToString("\n\n"), title = "第 ${index + 1} 章 · 对话 ${group.first().ordinal} 起", kind = "chapter", sourceIds = sources.map { it.id }, sources = sources, sourceHash = fingerprint, segmentIds = group.map { it.id }, manual = false)
+                memories += Memory(storyId = storyId, content = group.mapIndexed { i, segment -> "${i + 1}. ${segment.summary}" }.joinToString("\n\n"), title = "第 ${index + 1} 章 · 对话 ${group.first().ordinal} 起", kind = "chapter", sourceIds = sources.map { it.id }, sources = sources, sourceHash = fingerprint, segmentIds = group.map { it.id }, manual = false, archiveId = archive)
             }
         }
-        return data.copy(memories = memories.map { if (it.storyId == storyId && it.kind == "chapter" && it.sourceHash !in expected) it.copy(valid = false, vector = emptyList(), vectorHash = "") else it })
+        return data.copy(memories = memories.map { if (it.archiveId.ifBlank { it.storyId } == archive && it.kind == "chapter" && it.sourceHash !in expected) it.copy(valid = false, vector = emptyList(), vectorHash = "") else it })
     }
 
     fun revise(data: AppData, updated: Memory): AppData {
@@ -150,7 +153,8 @@ object LongMemory {
 
     fun recall(data: AppData, storyId: String, query: String, vector: List<Float>, modelKey: String, budget: Int, beforeSequence: Long = Long.MAX_VALUE, limit: Int = 12): MemoryRecall {
         val story = data.stories.find { it.id == storyId } ?: return MemoryRecall(emptyList(), emptyList(), 0)
-        val list = data.memories.filter { memory -> memory.storyId == storyId && memory.valid && !memory.disabled && validSources(story, memory.sources) && memory.sources.all { it.sequence < beforeSequence } && memory.sourceIds.all { id -> story.messages.any { it.id == id } } }
+        val archive = archiveId(story)
+        val list = data.memories.filter { memory -> memory.archiveId.ifBlank { memory.storyId } == archive && memory.valid && !memory.disabled && data.validArchiveSources(memory.sources) && memory.sources.all { it.sequence < beforeSequence } && memory.sourceIds.all { id -> data.stories.any { s -> s.messages.any { it.id == id } } } }
         var expanded = query.takeLast(1800)
         listOf(listOf("口令", "暗号", "密语", "密码"), listOf("说好", "碰面", "见面", "约定", "相约"), listOf("过敏", "不能吃", "忌口"), listOf("保管", "持有", "归属", "交给", "归还"), listOf("编号", "号码")).forEach { group -> if (group.any { it in expanded }) expanded += " " + group.joinToString(" ") }
         val terms = terms(expanded); val documents = list.associate { it.id to (it.title + "\n" + it.content).lowercase() }
@@ -184,3 +188,11 @@ object LongMemory {
         return MemoryRecall(sorted.map { hit -> selected.first { it.id == hit.id } }, sorted, used)
     }
 }
+
+
+/** Archive a story is attached to; blank archive ids fall back to the story id so legacy records keep working. */
+fun archiveId(story: Story) = story.memoryArchiveId.ifBlank { story.id }
+fun AppData.archiveOf(story: Story): MemoryArchive? = memoryArchives.firstOrNull { it.id == story.memoryArchiveId }
+fun AppData.archiveMemories(archiveId: String) = memories.filter { it.archiveId.ifBlank { it.storyId } == archiveId }
+fun AppData.archiveSegments(archiveId: String) = memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archiveId }
+fun AppData.validArchiveSources(sources: List<MemorySource>) = sources.all { expected -> stories.any { story -> story.messages.firstOrNull { it.id == expected.id }?.let { LongMemory.source(it).hash == expected.hash } == true } }

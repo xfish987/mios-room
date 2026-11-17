@@ -80,4 +80,23 @@ class LongMemoryTest {
         val recall = LongMemory.recall(data, story.id, "暗号是什么", emptyList(), "", 100000, limit = 3)
         assertTrue(recall.hits.size in 1..3)
     }
+
+    @Test fun archivesShareMemoriesAcrossStories() {
+        val a = Story(characterId = "c", title = "A", messages = listOf(Message(role = "user", text = "我们约定用青鸟当暗号", sequence = 1)))
+        val b = Story(characterId = "c", title = "B", messages = listOf(Message(role = "user", text = "你还记得暗号吗", sequence = 1)))
+        val archive = MemoryArchive(id = "arc-1", name = "存档 1", storyId = a.id)
+        val memory = Memory(storyId = a.id, archiveId = archive.id, kind = "summary", title = "暗号", content = "约定用青鸟当暗号", sourceIds = listOf(a.messages.first().id), sources = listOf(LongMemory.source(a.messages.first())))
+        val data = AppData(stories = listOf(a.copy(memoryArchiveId = archive.id), b.copy(memoryArchiveId = archive.id)), memories = listOf(memory), memoryArchives = listOf(archive))
+        val recall = LongMemory.recall(data, b.id, "暗号是什么", emptyList(), "", 100000, limit = 5)
+        assertTrue(recall.hits.any { it.id == memory.id })
+        assertEquals(1, data.archiveMemories(archive.id).size)
+    }
+
+    @Test fun legacyRecordsFallBackToStoryArchive() {
+        val story = Story(characterId = "c", title = "旧")
+        val memory = Memory(storyId = story.id, kind = "manual", title = "旧记忆", content = "旧记录")
+        val data = AppData(stories = listOf(story), memories = listOf(memory))
+        assertEquals(story.id, archiveId(story))
+        assertEquals(1, data.archiveMemories(story.id).size)
+    }
 }
