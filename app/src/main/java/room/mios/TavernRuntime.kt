@@ -70,10 +70,7 @@ object TavernRegex {
             while (matcher.find()) {
                 out.append(result.substring(at, matcher.start()))
                 fun trim(value: String): String { var v = value; val trims = rule["trimStrings"]; val strings = if (trims is JsonArray) trims.map { it.jsonPrimitive.content } else rule.str("trimStrings").split('\n'); strings.filter { it.isNotEmpty() }.forEach { v = v.replace(it, "") }; return v }
-                val rawTemplate = rule.str("replaceString")
-                val template = if (display && Regex("<(?:html|script|style|svg)\\b", RegexOption.IGNORE_CASE).containsMatchIn(rawTemplate)) {
-                    if (rule.str("findRegex").contains("<w2g>")) "" else (1..matcher.groupCount()).joinToString("\n") { "\$${it}" }
-                } else rawTemplate
+                val template = rule.str("replaceString")
                 val replaced = Regex("\\$\\$|\\$&|\\$[0-9]{1,2}|\\{\\{match\\}\\}").replace(template) { match -> when (match.value) { "$$" -> "$"; "$&", "{{match}}" -> trim(matcher.group()); else -> match.value.drop(1).toIntOrNull()?.takeIf { it <= matcher.groupCount() }?.let { trim(matcher.group(it).orEmpty()) } ?: match.value } }
                 out.append(macros?.expand(replaced) ?: replaced); at = matcher.end()
                 if (!global) break

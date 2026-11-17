@@ -169,7 +169,7 @@ import kotlinx.coroutines.launch
                 val readable = remember(text, preset.regexScripts, persona?.name, character.name, messages.size, message.edited) {
                     TavernRegex.apply(text, preset.regexScripts, if (message.role == "user") 1 else 2, true, messages.lastIndex - index, edited = message.edited, macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我"))))
                 }
-                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive)
+                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating)
             }
         }
         AnimatedVisibility(visible = !immersive, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
@@ -220,7 +220,7 @@ import kotlinx.coroutines.launch
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false) {
+@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false, generating: Boolean = false) {
     val profile = settings.activeReadingProfile()
     val user = message.role == "user"
     val accent = if (user) Color(0xFFA57C96) else Color(0xFFA68DBD)
@@ -258,7 +258,7 @@ import kotlinx.coroutines.launch
             }
             }
             }
-            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap)
+            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running" && generating)
 
             if (!user && !immersive) {
                 val choices = remember(raw) { Regex("<w2g>([\\s\\S]*?)</w2g>").find(raw)?.groupValues?.get(1)?.lines()?.map(String::trim)?.filter(String::isNotBlank).orEmpty() }

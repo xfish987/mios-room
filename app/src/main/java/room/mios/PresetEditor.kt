@@ -54,7 +54,7 @@ import kotlinx.serialization.json.*
                 OutlinedButton(onClick = { selected = PromptEntry() }, modifier = Modifier.fillMaxWidth()) { Text("新增提示词") }
             }
             1 -> {
-                Note("${value.regexScripts.size} 条正则随此预设保存。展示正则不改原始聊天；发送正则只处理出站文本。HTML 内容以原生文本展示，网页脚本不执行。")
+                Note("${value.regexScripts.size} 条正则随此预设保存。展示正则不改原始聊天；发送正则只处理出站文本。正文 HTML 本地渲染，脚本可运行；无宿主 API、联网或文件访问。")
                 value.regexScripts.forEach { rule ->
                     Surface(shape = MaterialTheme.shapes.medium) {
                         Column(Modifier.fillMaxWidth().padding(16.dp)) {

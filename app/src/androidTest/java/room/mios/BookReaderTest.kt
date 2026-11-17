@@ -1,6 +1,9 @@
 package room.mios
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import android.webkit.WebView
 import android.view.View
 import android.view.ViewGroup
@@ -230,6 +233,69 @@ class BookReaderTest {
         val view = webView()
         InstrumentationRegistry.getInstrumentation().runOnMainSync { assertTrue(view.settings.blockNetworkLoads); assertTrue(!view.settings.allowFileAccess); assertTrue(!view.settings.allowContentAccess) }
         snapshot("book-local-js")
+    }
+
+    @Test fun unlabelledHtmlFenceRendersInteractiveUi() {
+        val source = """
+            “来看看这张卡片。”
+
+            ```
+            <div id="card">窗边的茶已经泡好了</div>
+            <style>#card{background-color:rgb(232,224,240);border-radius:12px;padding:16px;}</style>
+            <script>document.addEventListener('DOMContentLoaded',function(){window.cardInit=(window.cardInit||0)+1;});</script>
+            ```
+        """.trimIndent()
+        ui.setContent { MioTheme { ReaderWebContent(source, ReadingProfile(), emptyList(), Modifier.fillMaxSize()) } }
+        awaitText("窗边的茶已经泡好了")
+        ui.waitUntil(10_000) { evaluate("document.readyState==='complete' && window.cardInit>=1") == "true" }
+        assertTrue(evaluate("document.querySelector('pre code')===null") == "true")
+        assertTrue(evaluate("!!document.getElementById('card')") == "true")
+        assertTrue(evaluate("document.body.innerText.includes('窗边的茶已经泡好了')") == "true")
+        assertTrue(evaluate("(function(){var color=getComputedStyle(document.getElementById('card')).backgroundColor;return color!=='rgba(0, 0, 0, 0)' && color!=='transparent';})()") == "true")
+        assertTrue(evaluate("window.cardInit>=1") == "true")
+        snapshot("book-unlabelled-html")
+    }
+
+    @Test fun streamedWidgetInitializesAfterGenerationCompletes() {
+        var text by mutableStateOf("“稍等，卡片还在生成中。”")
+        var live by mutableStateOf(true)
+        val finalText = """
+            “卡片已经准备好了。”
+
+            ```
+            <div id="built"></div>
+            <script>document.addEventListener('DOMContentLoaded',function(){var d=document.createElement('div');d.id='ready';d.textContent='已初始化';document.body.appendChild(d);})</script>
+            ```
+        """.trimIndent()
+        ui.setContent { MioTheme { ReaderWebContent(text, ReadingProfile(), emptyList(), Modifier.fillMaxSize(), live = live) } }
+        awaitText("卡片还在生成中")
+        // Finish the first page load before inserting a DOMContentLoaded listener.
+        ui.waitUntil(10_000) { evaluate("document.readyState==='complete'") == "true" }
+        ui.runOnIdle { text = finalText; live = false }
+        awaitText("已初始化")
+        ui.waitUntil(10_000) { evaluate("document.readyState==='complete' && !!document.getElementById('ready')") == "true" }
+        assertTrue(evaluate("!!document.getElementById('ready')") == "true")
+        assertTrue(evaluate("document.body.innerText.includes('已初始化')") == "true")
+        assertTrue(evaluate("document.querySelector('pre code')===null") == "true")
+        snapshot("book-stream-widget")
+    }
+
+    @Test fun realPresetActionCardKeepsReadingTypography() {
+        val text = InstrumentationRegistry.getInstrumentation().targetContext.assets.open("presets/rong-rhea-v8.json").bufferedReader().use { it.readText() }
+        val preset = TavernPresets.read(text, "RONG V8")
+        val original = "前文\n<w2g>A：推开书店的门：结账离开\nB：留在窗边：继续看书</w2g>\n后文"
+        val display = TavernRegex.apply(original, preset.regexScripts, placement = 2, display = true, depth = 0, macros = TavernMacros(mapOf("char" to "Mio", "user" to "我")))
+        val profile = ReadingProfile(textColor = "#332233")
+        ui.setContent { MioTheme { ReaderWebContent(display, profile, emptyList(), Modifier.fillMaxSize()) } }
+        awaitText("行動選項")
+        ui.waitUntil(10_000) { evaluate("document.readyState==='complete' && document.fonts.status==='loaded'") == "true" }
+        assertTrue(evaluate("document.querySelector('pre code')===null") == "true")
+        assertTrue(evaluate("!!document.getElementById('rawData') && document.getElementById('rawData').textContent.includes('推开书店的门')") == "true")
+        assertTrue(evaluate("(function(){var p=document.querySelector('p');return !!p && !p.closest('#rawData') && p.textContent.includes('前文');})()") == "true")
+        assertTrue(evaluate("getComputedStyle(document.querySelector('p')).color === 'rgb(51, 34, 51)'") == "true")
+        assertTrue(evaluate("getComputedStyle(document.body).fontFamily.includes('RoomReader')") == "true")
+        assertTrue(evaluate("document.body.innerText.includes('行動選項')") == "true")
+        snapshot("book-real-preset-card")
     }
 
     private fun snapshot(name: String) {

@@ -60,7 +60,7 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     fun importPreset(raw: String) = action {
         val preset = PromptEngine.importPreset(raw).copy(id = newId())
         store.update { it.copy(presets = it.presets + preset) }
-        notice.value = "已导入 ${preset.entries.size} 个提示词、${preset.regexScripts.size} 条正则。网页脚本保留但不执行。"
+        notice.value = "已导入 ${preset.entries.size} 个提示词、${preset.regexScripts.size} 条正则。正文 HTML 本地渲染，脚本可运行；无宿主 API、联网或文件访问。"
     }
     fun openStory(id: String, open: (String) -> Unit) = action {
         store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) it.copy(lastOpened = System.currentTimeMillis()) else it }) }

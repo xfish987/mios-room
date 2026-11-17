@@ -41,22 +41,31 @@ wifi=adb('shell','settings','get','global','wifi_on').strip()
 try:
     adb('shell','cmd','connectivity','airplane-mode','enable'); adb('shell','svc','wifi','disable')
     restart(); capture('01-home-offline')
-    tap('雨后的书店'); capture('02-reader-offline')
+    home=tree()
+    tap('继续故事' if any(n.get('text')=='继续故事' or n.get('content-desc')=='继续故事' for n in home.iter('node')) else '雨后的书店')
+    reader=tree()
+    assert any(n.get('text')=='雨后的书店' for n in reader.iter('node')), 'Reader title missing'
+    assert any(n.get('content-desc')=='阅读目录' for n in reader.iter('node')), 'Reader controls missing'
+    capture('02-reader-offline')
     tap('会话选项'); capture('03-options-offline')
-    tap('推进剧情')
+    assert any(n.get('text', '').endswith(' · 会话选项') for n in tree().iter('node')), 'Options sheet title missing'
+    # RONG replaces the old gentle preset: check its first style option instead of 推进剧情.
+    # Verified in assets/presets/rong-rhea-v8.json; ChatScreen displays entry.optionName.
+    tap('👻Rhea｜網文文風')
     root=tree('options-selected')
     results.append('Offline reader and prompt options open')
-    tap('故事设置与记忆'); capture('04-story-settings')
+    tap('故事身份与预设'); capture('04-story-settings')
     back(); back()
     tap('联系人'); capture('05-contacts')
-    tap('新建角色'); tap(edit=0); adb('shell','input','text','OfflineFriend'); back(); tap('保存')
+    tap('新建'); tap(edit=0); adb('shell','input','text','OfflineFriend'); back(); tap('保存')
     time.sleep(.5); restart(); tap('联系人')
     assert any(n.get('text')=='OfflineFriend' for n in tree('06-character-persisted').iter('node'))
     capture('06-character-persisted'); results.append('Character created offline and survived process restart')
     tap('设置'); capture('07-settings')
     tap('AI 连接'); capture('08-ai-settings'); back()
     tap('记忆模型'); capture('09-memory-settings'); back()
-    tap('提示词预设'); tap('细语 · 沉浸叙事'); capture('10-preset-editor')
+    # BundledPresets removes 细语 during migration; retain the unchanged-editor check on RONG.
+    tap('提示词预设'); tap('RONG × Rhea｜緋墨書房 V8-1'); capture('10-preset-editor')
     tap('返回'); assert not any(n.get('text')=='有未保存的修改' for n in tree().iter('node'))
     results.append('Unmodified preset exits without false dirty warning')
     results.append('AI and embedding settings accessible offline')

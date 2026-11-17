@@ -14,6 +14,8 @@ import kotlin.math.abs
 private class LocalReaderWebView(context: android.content.Context) : WebView(context) {
     var ready = false
     var latestHtml = ""
+    var loadedHtml = ""
+    var previousWasLive = false
 
     fun updateDocument() {
         if (!ready) return
@@ -53,7 +55,7 @@ private class LocalReaderWebView(context: android.content.Context) : WebView(con
 private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes id: Int) = resources.openRawResource(id)
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: () -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}) {
+@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: () -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false) {
     val html = remember(text, profile) { ReaderDocument.html(text, profile) }
     val longPress by rememberUpdatedState(onLongPress)
     val flip by rememberUpdatedState(onFlip)
@@ -86,7 +88,7 @@ private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes 
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
-                    (view as? LocalReaderWebView)?.apply { ready = true; updateDocument() }
+                    (view as? LocalReaderWebView)?.apply { ready = true; if (latestHtml != loadedHtml) updateDocument() }
                 }
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest): Boolean = request.url.toString().substringBefore('#') != view?.url?.substringBefore('#')
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
@@ -148,11 +150,14 @@ private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes 
             }
         }
     }, update = { view ->
-        if (view.tag != html) {
+        val reload = shouldReloadPage(view.latestHtml.isNotEmpty(), view.previousWasLive, live)
+        view.previousWasLive = live
+        if (view.tag != html || reload) {
             view.tag = html
-            val initial = view.latestHtml.isEmpty()
             view.latestHtml = html
-            if (initial) {
+            if (reload) {
+                view.ready = false
+                view.loadedHtml = html
                 val origin = scopeId.lowercase().filter { it.isLetterOrDigit() && it.code < 128 }.take(48).ifBlank { "preview" }
                 view.loadDataWithBaseURL("https://$origin.mio.local/page", html, "text/html", "utf-8", null)
             } else view.updateDocument()

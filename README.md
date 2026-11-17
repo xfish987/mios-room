@@ -2,6 +2,15 @@
 
 本地优先的原生 Android AIRP 阅读应用。Kotlin + Jetpack Compose，无 React、账号、自建服务端或遥测；仅消息正文使用受限本地 WebView 渲染 Markdown / HTML / CSS / JavaScript。只有用户调用 AI 功能时联网。
 
+## 0.3.4 正文 HTML 卡片渲染
+
+- 模型或预设插入的 HTML/CSS/JS 渲染为 UI 卡片，支持无语言 HTML 围栏及 html5 / xhtml / svg 等别名。
+- 修复预设正则美化模板被清空，恢复内置「行動選項 V2.1.6」卡片。
+- 流式期间先显示静态内容，生成结束后正文重载一次，让脚本初始化。
+- 页脚守卫样式保护正文阅读方案的字体、颜色与段距，保留卡片内部样式；CSS 不是完整隔离，流式期间脚本可能重复执行。
+- HTML 教学示例也可能渲染，原文可长按消息 → 编辑查看；卡片「直發 / 追加」无效，请用底部原生「行动选项」。xml / vue / python / kotlin 等围栏仍为代码。
+- 沿用长期签名，可覆盖安装；本轮真实 AI API、真机、0.3.3 数据覆盖升级未验收，备份恢复未重做。验证记录见 [验收记录](docs/VALIDATION.md)，使用说明见 [0.3.4 发行说明](release/notes-0.3.4.md)。
+
 ## 0.3.1 沉浸阅读与流式更新
 
 - 点击正文中间区域收起上下栏，正文随布局扩展；再次点击恢复，返回键也可退出沉浸阅读。
@@ -45,7 +54,7 @@ JDK 17+、Android SDK 36。`local.properties` 指定 SDK 路径，或配置 `AND
 
 开发 APK：`app/build/outputs/apk/debug/app-debug.apk`，使用 debug 签名，仅用于开发验收，不是正式发布包。
 
-本机最新签名 APK：`release/mios-room-0.3.1-release.apk`，SHA-256 在同目录的 `.apk.sha256` 文件中。`release/` 与签名材料均不纳入 Git。长期签名的本机配置与迁移说明见 [签名说明](docs/LOCAL_SIGNING.md)，验收边界见 [发布准备记录](docs/RELEASE_READINESS.md)。
+本机最新签名 APK：`release/mios-room-0.3.4-release.apk`，SHA-256 在同目录的 `.apk.sha256` 文件中。`release/` 与签名材料均不纳入 Git。长期签名的本机配置与迁移说明见 [签名说明](docs/LOCAL_SIGNING.md)，验收边界见 [发布准备记录](docs/RELEASE_READINESS.md)。
 
 在已配置签名的本机重新打包：
 
@@ -53,10 +62,10 @@ JDK 17+、Android SDK 36。`local.properties` 指定 SDK 路径，或配置 `AND
 .\scripts\build-release.ps1 -LocalSigning
 ```
 
-安装历史预览包可运行：
+安装当前长期签名包可运行（同签名覆盖升级，请勿卸载）：
 
 ```powershell
-adb install -r release/mios-room-0.2.0-preview.apk
+adb install -r release/mios-room-0.3.4-release.apk
 ```
 
 首次使用可离线浏览内置开场；实际聊天前，在设置的 AI 连接中填写 HTTPS 地址、模型及密钥并保存，再手动测试连接。向量密钥在记忆模型中单独设置。当前能力与验收限制见 [验收记录](docs/VALIDATION.md)。

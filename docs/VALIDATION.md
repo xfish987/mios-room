@@ -1,5 +1,24 @@
 # 开发预览验收
 
+## 0.3.4 正文 HTML/CSS/JS 渲染（2026-11-17）
+
+以下为调用方已真实构建并验证的记录；本次发布文档与 QA 定位修订未运行 smoke 或构建。
+
+- 版本：versionName 0.3.4、versionCode 8；aapt2 校验 APK 元数据为 `versionCode='8' versionName='0.3.4'`。
+- 交付包：`release/mios-room-0.3.4-release.apk`，88,063,941 字节；SHA-256：`7a500d0581a9fc5c20b244d1bcb71ef559b2be0c9ae49ea7efa3deb5424ad29d`。
+- 沿用 0.3.1–0.3.3 本机长期 RSA 4096 签名，与 0.3.3 证书一致；证书 SHA-256：`82d7121a689afb1743b0efb969a94ad923151f38edb01080e12d9598e1af142e`。APK Signature Scheme v2 校验通过，支持同签名覆盖安装、不清数据。
+- `scripts/build-release.ps1 -LocalSigning` 真实执行成功，内含 `:app:testDebugUnitTest :app:assembleRelease :app:lintRelease`。单元测试 73 项全部通过，0 失败、0 错误、0 跳过，含新增 `InlineHtmlRenderingTest` 8 项。release Lint：0 errors、27 warnings，与历史同类提示一致。
+- 模拟器 `mios_release_qa` 仪器测试 17 项全部通过；新增 3 项后 `BookReaderTest` 共 11 项（原有 8 项 + 新增 3 项），整套复跑两轮 11/11。
+- 首次冷启动整套运行时，`centerTapExpandsBodyAndRestoresBarsWithoutLosingScroll` 有 1 次失败（滚动断言）；单独复跑 3/3 通过，随后整套复跑 2 轮全绿。此项属于既有 flaky，首次失败未计作通过，也未因复跑成功而省略。
+- 新增 3 条仪器测试覆盖：无语言围栏 HTML 渲染为 UI（无 `pre>code`、CSS 生效、脚本执行）；流式结束后 DOMContentLoaded 生效；真实内置预设「行動選項」卡片渲染，正文颜色仍为 `rgb(51,34,51)`，body 字体仍含 `RoomReader`。
+- 卸载模拟器原有 debug 签名包后，安装 0.3.4 release 包成功。冷启动首页、点「继续故事」进入阅读页、会话选项 sheet（RONG × Rhea 预设选项可见）、设置页均可打开。`dumpsys package` 显示 versionName 0.3.4 / versionCode 8；此为重装验收，不是保留旧数据的覆盖升级。
+- 覆盖升级（调用方本轮真实完成）：模拟器已安装 0.3.3 release 包，在阅读页草稿框输入 `upgrade-marker-034` 后，执行 `adb install -r release/mios-room-0.3.4-release.apk` 覆盖安装（未卸载）；升级后 `dumpsys package room.mios.app` 显示 `versionName=0.3.4`、`versionCode=8`，阅读页草稿 `upgrade-marker-034` 仍保留。截图：`output/qa/0.3.4/08-upgrade-draft-preserved.png`。
+- 离线 smoke（调用方本轮真实完成）：在已安装 0.3.4 release 包的模拟器 `mios_release_qa` 上，以飞行模式执行 `python scripts/smoke-android.py`，退出码 0；`output/qa/smoke-results.json` 记录 4 条通过结果：Offline reader and prompt options open；Character created offline and survived process restart；Unmodified preset exits without false dirty warning；AI and embedding settings accessible offline。截图证据位于 `output/qa/`：`01-home-offline.png`、`02-reader-offline.png`、`03-options-offline.png`、`04-story-settings.png`、`05-contacts.png`、`06-character-persisted.png`、`07-settings.png`、`08-ai-settings.png`、`09-memory-settings.png`、`10-preset-editor.png`。
+- 卡片截图：`output/snapshots/book-real-preset-card.png`、`output/snapshots/book-unlabelled-html.png`、`output/snapshots/book-stream-widget.png`。
+- release 装机截图：`output/qa/0.3.4/01-home.png`、`output/qa/0.3.4/02-home-fresh.png`、`output/qa/0.3.4/03-reader.png`、`output/qa/0.3.4/04-options.png`、`output/qa/0.3.4/05-settings.png`。
+- 原始输出：`output/release-034-build.txt`、`output/verify-unit-tests.txt`、`output/verify-instrumented.txt`。
+- 未验证：真实 AI API（release 包内没有可用密钥，未发起真实请求）；实体手机；异机密钥恢复。备份导出/恢复演练本轮未重做。
+
 ## 0.3.1 本机签名交付（2026-11-04）
 
 - versionName 0.3.1、versionCode 5；65 项单元测试全部通过，debug / release APK 构建通过。Lint debug 0 错误 / 27 警告，release 0 错误 / 28 警告。
