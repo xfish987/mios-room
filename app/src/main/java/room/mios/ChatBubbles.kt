@@ -155,6 +155,13 @@ object ChatBubbles {
         return bubbles
     }
 
+    /** One-line preview without protocol shells or stamp prefixes, for cards and lists. */
+    fun preview(raw: String): String = clean(raw)
+        .lines()
+        .joinToString(" ") { line -> stampedLine.replace(legacyLine.replace(line, "$3"), "$6").trim() }
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
     /** Rewrites legacy `[HH:MM]` stamps to `[MM-DD HH:MM]` so chat history carries dates to the model. */
     fun withDates(text: String, at: Long): String {
         if (!text.contains("[")) return text
@@ -173,4 +180,5 @@ object ChatBubbles {
     /** Rough human typing time for a bubble, so short replies do not crawl and long ones are not instant. */
     fun typingMs(text: String): Int = (320 + text.length * 42).coerceIn(450, 2600)
 }
+
 

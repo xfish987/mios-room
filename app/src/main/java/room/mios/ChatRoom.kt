@@ -3,6 +3,7 @@ package room.mios
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,12 +46,13 @@ internal fun ChatRoom(
     val keyboard = LocalSoftwareKeyboardController.current
     val model = settings.channels.firstOrNull { it.id == settings.activeChannelId }?.model.orEmpty().ifBlank { settings.model }.ifBlank { "未选择模型" }
 
-    // Finished multi-bubble replies appear one after another, so a 2-3 message answer reads like typing.
+    // Only a reply produced in this visit is revealed bubble by bubble; history is shown at once.
     val tail = messages.lastOrNull()
+    val initialIds = remember(story.id) { messages.map { it.id }.toSet() }
     var revealed by remember(tail?.id, tail?.text) { mutableIntStateOf(Int.MAX_VALUE) }
     LaunchedEffect(tail?.id, tail?.text) {
         val last = tail ?: return@LaunchedEffect
-        if (last.role != "assistant") return@LaunchedEffect
+        if (last.role != "assistant" || last.id in initialIds) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user", seed = last.id.hashCode())
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
@@ -68,11 +70,13 @@ internal fun ChatRoom(
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
                 val text = if (streamed) live.ifBlank { message.text } else message.text
-                var bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user", seed = message.id.hashCode())
-                if (!streamed && index == messages.lastIndex && message.role == "assistant") bubbles = bubbles.take(revealed.coerceAtLeast(1))
-                bubbles.forEachIndexed { position, bubble ->
+                val bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user", seed = message.id.hashCode())
+                val animating = !streamed && index == messages.lastIndex && message.role == "assistant" && message.id !in initialIds
+                val shown = if (animating) bubbles.take(revealed.coerceAtLeast(1)) else bubbles
+                shown.forEachIndexed { position, bubble ->
                     add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, bubble.label, message))
-                    if (bubble.pauseMs > 0) add(ChatEntry.Typing("beat-${message.id}-$position", bubble.pauseMs))
+                    val next = bubbles.getOrNull(position + 1)
+                    if (animating && next != null && position == shown.lastIndex) add(ChatEntry.Typing("beat-${message.id}-$position", next.pauseMs))
                 }
                 if (streamed && (bubbles.isEmpty() || ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
             }
@@ -80,7 +84,7 @@ internal fun ChatRoom(
     }
     LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(entries.lastIndex) }
 
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFFBF7FF), Color(0xFFF2E8F7), Color(0xFFFDF9FF))))) {
+    Column(Modifier.fillMaxSize().imePadding().background(Brush.verticalGradient(listOf(Color(0xFFFBF7FF), Color(0xFFF2E8F7), Color(0xFFFDF9FF))))) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Glyph("back", "返回最近聊天") }
             Avatar(character, 36)
@@ -95,7 +99,7 @@ internal fun ChatRoom(
         HorizontalDivider(color = Mauve.copy(alpha = .15f), thickness = .7.dp)
         if (entries.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("先发一句消息，开始这段聊天。\n${character.name} 会用日常口吻回你。", fontFamily = RoomSerif, fontSize = 14.sp, lineHeight = 26.sp, color = Muted)
+                Text("还没有消息。\n先发一句，${character.name} 会用自己的口吻回你。", fontFamily = RoomSerif, fontSize = 13.sp, lineHeight = 24.sp, color = Muted.copy(alpha = .8f))
             }
         } else {
             LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-bubbles"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
@@ -174,6 +178,9 @@ private fun TypingRow() {
         }
     }
 }
+
+
+
 
 
 

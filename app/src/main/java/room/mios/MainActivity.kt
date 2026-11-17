@@ -284,7 +284,7 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 chats.take(12).forEach { s ->
                     val c = data.characters.first { it.id == s.characterId }
-                    val preview = s.messages.lastOrNull()?.let { ChatBubbles.clean(it.text) }?.replace('\n', ' ')?.ifBlank { null } ?: "还没有消息"
+                    val preview = s.messages.lastOrNull()?.let { ChatBubbles.preview(it.text) }?.ifBlank { null } ?: "还没有消息"
                     Surface(onClick = { onOpen(s.id) }, shape = RoundedCornerShape(20.dp), color = Color(0xB3FFFFFF), border = BorderStroke(.6.dp, Color.White.copy(alpha = .9f)), modifier = Modifier.width(236.dp)) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Avatar(c, 40)
@@ -491,6 +491,8 @@ class MainActivity : ComponentActivity() {
         item { Text(version, color = Mauve.copy(alpha = .7f), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Light, letterSpacing = 1.sp, modifier = Modifier.padding(vertical = 16.dp)) }
     }
 }
+
+
 
 
 
