@@ -37,6 +37,7 @@ fun newId() = UUID.randomUUID().toString()
     val updated: Long = System.currentTimeMillis(), val pinned: Boolean = false,
     val lastOpened: Long = 0,
     val memoryEnabled: Boolean? = null,
+    val mode: String = "book",
 )
 @Serializable data class Memory(
     val id: String = newId(), val storyId: String, val content: String,

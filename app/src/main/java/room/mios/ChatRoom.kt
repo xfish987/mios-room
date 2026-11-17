@@ -1,0 +1,173 @@
+package room.mios
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+/** Instant-messaging presentation of the same story data: bubbles, typing beats and a compact composer. */
+private sealed interface ChatEntry {
+    val key: String
+    data class Stamp(override val key: String, val at: Long) : ChatEntry
+    data class Bubble(override val key: String, val mine: Boolean, val text: String, val showName: Boolean, val message: Message) : ChatEntry
+    data class Typing(override val key: String, val beat: Int) : ChatEntry
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatRoom(
+    story: Story, character: Character, persona: Persona?, settings: Settings,
+    live: String, generating: Boolean, draft: String, onDraft: (String) -> Unit,
+    onSend: () -> Unit, onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit,
+    onMessage: (Message) -> Unit,
+) {
+    val messages = story.messages
+    val list = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val model = settings.channels.firstOrNull { it.id == settings.activeChannelId }?.model.orEmpty().ifBlank { settings.model }.ifBlank { "未选择模型" }
+
+    // Finished multi-bubble replies appear one after another, so a 2-3 message answer reads like typing.
+    val tail = messages.lastOrNull()
+    var revealed by remember(tail?.id, tail?.text) { mutableIntStateOf(Int.MAX_VALUE) }
+    LaunchedEffect(tail?.id, tail?.text) {
+        val last = tail ?: return@LaunchedEffect
+        if (last.role != "assistant") return@LaunchedEffect
+        val count = ChatBubbles.parse(last.text).size
+        if (count <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
+        revealed = 1
+        while (revealed < count) { delay(700); revealed++ }
+    }
+
+    val entries = remember(messages, live, generating, revealed) {
+        buildList {
+            messages.forEachIndexed { index, message ->
+                val previous = messages.getOrNull(index - 1)
+                if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
+                val streamed = message.status == "running" && generating && index == messages.lastIndex
+                val text = if (streamed) live.ifBlank { message.text } else message.text
+                var bubbles = ChatBubbles.parse(text, streamed)
+                if (!streamed && index == messages.lastIndex && message.role == "assistant") bubbles = bubbles.take(revealed.coerceAtLeast(1))
+                bubbles.forEachIndexed { position, bubble ->
+                    add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, message))
+                    if (bubble.pause > 0) add(ChatEntry.Typing("beat-${message.id}-$position", bubble.pause))
+                }
+                if (streamed && (bubbles.isEmpty() || ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
+            }
+        }
+    }
+    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(entries.lastIndex) }
+
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFFBF7FF), Color(0xFFF2E8F7), Color(0xFFFDF9FF))))) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Glyph("back", "返回最近聊天") }
+            Avatar(character, 36)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(character.name, fontFamily = RoomSerif, fontSize = 17.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (generating) "正在输入…" else "聊天模式 · $model", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = Mauve.copy(alpha = .8f)) }
+            IconButton(onClick = onMenu) { Glyph("more", "故事菜单") }
+        }
+        HorizontalDivider(color = Mauve.copy(alpha = .15f), thickness = .7.dp)
+        if (entries.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text("先发一句消息，开始这段聊天。\n${character.name} 会用日常口吻回你。", fontFamily = RoomSerif, fontSize = 14.sp, lineHeight = 26.sp, color = Muted)
+            }
+        } else {
+            LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-bubbles"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                items(entries, key = { it.key }) { entry ->
+                    when (entry) {
+                        is ChatEntry.Stamp -> StampRow(entry.at)
+                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text) else CharacterBubble(character, entry.text, entry.showName) { onMessage(entry.message) }
+                        is ChatEntry.Typing -> TypingRow()
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(shape = RoundedCornerShape(50), color = Color(0x99FFFFFF), border = androidx.compose.foundation.BorderStroke(.7.dp, Color(0xCCFFFFFF))) {
+                Text(model, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).widthIn(max = 108.dp), fontSize = 10.sp, color = Color(0xFF765784), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextField(
+                value = draft, onValueChange = onDraft,
+                placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = Muted) }, maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (!generating && draft.isNotBlank()) { keyboard?.hide(); onSend() } }),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = Ink),
+                shape = RoundedCornerShape(22.dp),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color(0xB3FFFFFF), unfocusedContainerColor = Color(0x99FFFFFF), disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve)
+            )
+            IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = generating || draft.isNotBlank()) {
+                Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StampRow(at: Long) {
+    val text = java.text.SimpleDateFormat("M 月 d 日 HH:mm", java.util.Locale.CHINA).format(java.util.Date(at))
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
+        Surface(shape = RoundedCornerShape(50), color = Color(0x66FFFFFF)) { Text(text, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 10.sp, color = Muted) }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun CharacterBubble(character: Character, text: String, showName: Boolean, onLongPress: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = if (showName) 16.dp else 0.dp)) { Avatar(character, 30) }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.widthIn(max = 290.dp)) {
+            if (showName) Text(character.name, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+            Surface(
+                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
+                color = Color(0xF2FFFFFF), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCFFFFFF)),
+                modifier = Modifier.combinedClickable(onClick = onLongPress, onLongClick = onLongPress)
+            ) { Text(text, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF3F3145)) }
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun UserBubble(text: String) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.End) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
+            color = Color(0xF0DCC6EA), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB))
+        ) { Text(text, modifier = Modifier.widthIn(max = 290.dp).padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF422C50)) }
+    }
+}
+
+@Composable
+private fun TypingRow() {
+    var shown by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(380); shown = (shown + 1) % 3 } }
+    Row(Modifier.fillMaxWidth().padding(start = 38.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        repeat(3) { index ->
+            Box(Modifier.size(if (index == shown) 7.dp else 5.dp).background(if (index == shown) Mauve.copy(alpha = .8f) else Mauve.copy(alpha = .35f), CircleShape))
+        }
+    }
+}

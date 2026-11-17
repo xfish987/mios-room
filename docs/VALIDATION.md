@@ -1,5 +1,16 @@
 # 开发预览验收
 
+## 0.4.0 聊天模式（2026-11-17）
+
+- 设计与边界见 [CHAT_MODE.md](CHAT_MODE.md)。本版新增 `Story.mode`（`book`/`chat`）、首页「最近聊天」区、角色长按「开始聊天」、会话管理分组、会话内模式切换，以及捆绑预设「细语 · 聊天模式」（`mio-chat-v1`）。
+- 单元测试 97 项通过（0 失败），新增 `ChatModeTest` 覆盖：`<msg>`/`<pause/>` 解析与停顿、无标签回退、流式未闭合气泡、聊天预设要求短消息、`<msg>` 只在展示阶段隐藏、聊天提示词包含角色信息且不含 RONG 的 XML 协议、`Story.mode` 旧数据默认值、捆绑预设补齐一次且幂等。
+- 模拟器 `mios_release_qa` 仪器测试 17 项：0 失败，1 项真实 API 用例按设计跳过；release Lint 0 errors / 27 warnings；release 构建与签名校验通过。
+- 覆盖安装验证：0.3.5（含聊天会话与 DeepSeek 渠道密钥）直接安装 0.4.0，数据保留；`dumpsys` 为 versionName 0.4.0 / versionCode 10。
+- 设备交互：首页「最近聊天 · 1 段对话」卡片与 ＋ 选择角色（`output/qa/0.4.0/23-home-chat-section.png`、`28-home-scrolled.png`）；聊天房间头部、时间分隔、气泡、模型标签与输入栏（`25-chat-bubbles.png`）；会话右上角菜单含「切换到阅读模式」（`30-menu-with-switch.png`）；切换后按阅读模式渲染且 `<msg>` 标签不显示（`31-book-mode.png`）。
+- 真实 DeepSeek 抽测：聊天会话发送消息后，回复为单条 `<msg>…</msg>`（49 字，无 `<status>` 状态标签），数据库原始文本与气泡渲染一致；切回阅读模式由预设展示正则去掉标签。本轮模型选择只发 1 条，2–3 条连发与逐条动画尚未在真实模型上观察到。
+- 交付包：`release/mios-room-0.4.0-release.apk`，88,116,863 字节，SHA-256 `6ef270805414d3f6f520aaa31dbbb583301c2ba1a306b86084c67cf1a1cf37d4`，证书与 0.3.x 一致。
+- 未验证：多气泡（2–3 条）真实模型行为与逐条出现动画的观感；聊天模式下的长会话性能；实体手机；备份导出/恢复演练；Embedding / 记忆摘要真实调用。
+
 ## 0.3.5 绯墨书房：小说模式与时间地点开关（2026-11-17）
 
 - 预设调查结论：`RONG × Rhea｜緋墨書房 V8-1` 的提示词末尾是 `📜寫作模式 V8`（id `881044e5…`），其后只有助理预填 `🩸RONG｜K3奪舍預填`；新选项条目插在两者之间。故事时间/地点的唯一来源是 `📍故事場景信息 V5`（id `43f8a625…`），它同时用 `{{addvar::rong_story_protocol::,STORY_SCENE_INFO}}` 登记协议，`<story_scene>` 的视觉卡片由正则 `[🦋美化]故事狀態欄` 渲染；该条目原先落在「其他设定」分组里，已自动是选项，但名字是条目名。
@@ -147,3 +158,4 @@
 - 构建、46 项单元测试、8 项完整模拟器 UI 测试通过，Lint 0 错误（现有及版本/资源风格提示仍有警告）。末页按钮移动后额外通过 3 项导航、头像归属与空页回归测试。
 - 证据：output/qa/book-instrumentation-final.txt、book-progress-controls-test.txt、book-user-portrait.png、book-character-portrait.png、book-local-js.png、appearance-imported-font.png、appearance-imported-background.png、appearance-profile-persisted.png、book-directory.png。
 - 本轮未使用真实 API 凭据、未验证真实供应商流式调用或真实手机；APK 为本机 debug 签名开发预览。
+

@@ -46,7 +46,7 @@ class LocalStore(private val context: Context) {
         if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
         else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
         val bundled = context.bundledRongPreset()
-        updateUnlocked { it.withCurrentBundledPreset(bundled) }
+        updateUnlocked { it.withCurrentBundledPreset(bundled, context.bundledChatPreset()) }
         val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
         updateUnlocked { it.withBundledMioAvatar(mioAvatar).withBundledMioCard() }
         updateUnlocked(LongMemory::recover)
@@ -81,7 +81,7 @@ class LocalStore(private val context: Context) {
                 name
             }
             val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
-            val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset())
+            val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledChatPreset())
                 .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
             dao.save(LocalDocument(payload = codec.encodeToString(LongMemory.recover(migrated))))
             config?.let { saveSettings(it) }
@@ -121,4 +121,5 @@ class LocalStore(private val context: Context) {
         }.generateKey()
     }
 }
+
 

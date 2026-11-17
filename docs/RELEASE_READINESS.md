@@ -1,5 +1,17 @@
 # 发布准备
 
+## 0.4.0 本机长期签名包（2026-11-17）
+
+- 交付 `release/mios-room-0.4.0-release.apk`：versionName 0.4.0、versionCode 10；88,116,863 字节，SHA-256 `6ef270805414d3f6f520aaa31dbbb583301c2ba1a306b86084c67cf1a1cf37d4`。
+- 沿用 0.3.1–0.3.5 本机长期 RSA 4096 签名，证书 `82d7121a…1af142e`，v2 校验通过；同签名覆盖安装保留 0.3.5 的聊天与渠道密钥数据。
+- `scripts/build-release.ps1 -LocalSigning` 真实执行：97 项单元测试通过、Lint 0 errors / 27 warnings、release 构建与签名校验通过；模拟器 17 项仪器测试通过（1 项真实 API 用例按设计跳过）。
+- 内容：聊天模式（气泡、`Story.mode`、首页最近聊天、会话分组与模式切换）、捆绑预设「细语 · 聊天模式」；设计见 [CHAT_MODE.md](CHAT_MODE.md)。
+- 真实 DeepSeek 抽测聊天格式与模式切换；多条气泡与模型节奏仍需更多真实对话观察。
+
+剩余发布门槛：多气泡节奏与长会话性能观察；实体手机验收；发布设备备份导出/恢复演练；Embedding / 记忆摘要真实调用；异机密钥恢复演练。
+
+以下保留历史记录。
+
 ## 0.3.5 本机长期签名包（2026-11-17）
 
 - 交付 `release/mios-room-0.3.5-release.apk`：versionName 0.3.5、versionCode 9，aapt2 元数据校验一致；88,065,753 字节，SHA-256 `21b1c6d22eed1ab6ea4f897542db94c149130b4d6bea79e838bdcb22d85ed34c`。

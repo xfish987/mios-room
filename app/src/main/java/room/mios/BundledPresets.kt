@@ -7,14 +7,19 @@ const val CLASSICAL_STYLE_ID = "mio-classical-style-v1"
 const val RONG_STYLE_ID = "eni-v7-main-style-20260724"
 const val NOVEL_MODE_ID = "mio-novel-mode-v1"
 const val SCENE_INFO_ID = "43f8a625-93e6-46c0-9c20-b635c57e3b19"
+const val CHAT_PRESET_ID = "mio-chat-v1"
 
 fun Context.bundledRongPreset(): Preset = assets.open("presets/rong-rhea-v8.json").bufferedReader().use {
     TavernPresets.read(it.readText(), "RONG × Rhea｜緋墨書房 V8-1").copy(id = BUNDLED_RONG_ID)
 }
 
+fun Context.bundledChatPreset(): Preset = assets.open("presets/mio-chat.json").bufferedReader().use {
+    TavernPresets.read(it.readText(), "细语 · 聊天模式").copy(id = CHAT_PRESET_ID)
+}
+
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
-fun AppData.withCurrentBundledPreset(bundled: Preset): AppData {
-    if (bundledPresetVersion >= 4) return this
+fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): AppData {
+    if (bundledPresetVersion >= 5) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
     val merged = when {
         current == null -> bundled
@@ -49,10 +54,11 @@ fun AppData.withCurrentBundledPreset(bundled: Preset): AppData {
         }
     }
     val retained = presets.filterNot { it.id == "gentle" }.map { if (it.id == BUNDLED_RONG_ID) merged else it }
+    val withRong = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained
     return copy(
-        presets = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained,
+        presets = if (chat != null && withRong.none { it.id == chat.id }) withRong + chat else withRong,
         stories = stories.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 4
+        bundledPresetVersion = 5
     )
 }
 

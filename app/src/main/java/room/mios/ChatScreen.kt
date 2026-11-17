@@ -61,6 +61,15 @@ import kotlinx.coroutines.launch
         }
     }
 
+    if (story.mode == "chat") {
+        ChatRoom(
+            story = story, character = character, persona = persona, settings = settings,
+            live = live, generating = running == story.id, draft = draft, onDraft = { draft = it },
+            onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } },
+            onBack = { flushDraft(); onBack() }, onMenu = { menu = true }, onOptions = { options = true },
+            onMessage = { if (running != story.id) selected = it },
+        )
+    } else {
     BookReader(
         story = story, character = character, persona = persona, preset = preset, settings = settings,
         live = live, generating = running == story.id, canSend = running == null,
@@ -69,10 +78,12 @@ import kotlinx.coroutines.launch
         onOptions = { options = true }, onMessage = { if (running != story.id) selected = it },
         onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } }, requestedMessage = messageJump, onRequestHandled = { messageJump = null }
     )
+    }
 
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("这一段故事", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 8.dp))
+            MenuRow(if (story.mode == "chat") "book" else "chat", if (story.mode == "chat") "切换到阅读模式" else "切换到聊天模式", if (story.mode == "chat") "按阅读方案逐页排版" else "气泡对话，更接近日常发消息的节奏") { menu = false; vm.updateStory(story.id) { it.copy(mode = if (it.mode == "chat") "book" else "chat") } }
             listOf("conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), "reading" to ("reading" to "阅读外观"), "memory" to ("memory" to "记忆管理")).forEach { (destination, item) ->
                 MenuRow(item.first, item.second, when (destination) {
                     "conversations" -> "新建、切换与整理会话"
