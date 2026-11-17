@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("角色", fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 34.sp, color = Ink)
-                Text("${data.characters.size} 位伙伴，${data.stories.size} 段故事", color = Muted, fontSize = 13.sp)
+                Text("${data.characters.size} 位伙伴，${data.stories.count { it.mode != "chat" }} 段故事 · ${data.stories.count { it.mode == "chat" }} 段聊天", color = Muted, fontSize = 13.sp)
             }
             OutlinedButton(onClick = { onEdit(Character()) }, shape = CircleShape, border = BorderStroke(1.dp, Color.White.copy(alpha = .9f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x70E6C9F3), contentColor = Ink), modifier = Modifier.heightIn(min = 48.dp)) {
                 Glyph("plus"); Spacer(Modifier.width(8.dp)); Text("新建", fontSize = 16.sp)
@@ -491,6 +491,7 @@ class MainActivity : ComponentActivity() {
         item { Text(version, color = Mauve.copy(alpha = .7f), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Light, letterSpacing = 1.sp, modifier = Modifier.padding(vertical = 16.dp)) }
     }
 }
+
 
 
 

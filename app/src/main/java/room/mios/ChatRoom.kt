@@ -108,10 +108,7 @@ internal fun ChatRoom(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(shape = RoundedCornerShape(50), color = Color(0x99FFFFFF), border = androidx.compose.foundation.BorderStroke(.7.dp, Color(0xCCFFFFFF))) {
-                Text(model, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).widthIn(max = 108.dp), fontSize = 10.sp, color = Color(0xFF765784), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextField(
                 value = draft, onValueChange = onDraft,
                 placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = Muted) }, maxLines = 4,
@@ -177,6 +174,7 @@ private fun TypingRow() {
         }
     }
 }
+
 
 
 

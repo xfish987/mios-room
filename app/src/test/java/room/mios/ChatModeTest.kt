@@ -25,6 +25,22 @@ class ChatModeTest {
         assertEquals("我把伞靠在门边。", bubbles.single().text)
     }
 
+    @Test fun switchingModeAlsoSwitchesAndRestoresPreset() {
+        val book = Story(characterId = "c", title = "书页", presetId = BUNDLED_RONG_ID)
+        val chat = book.switchedMode(CHAT_PRESET_ID)
+        assertEquals("chat", chat.mode)
+        assertEquals(CHAT_PRESET_ID, chat.presetId)
+        assertEquals(BUNDLED_RONG_ID, chat.bookPresetId)
+        val back = chat.switchedMode(CHAT_PRESET_ID)
+        assertEquals("book", back.mode)
+        assertEquals(BUNDLED_RONG_ID, back.presetId)
+        assertEquals("", back.bookPresetId)
+        val legacyChat = Story(characterId = "c", title = "旧聊天", mode = "chat", presetId = CHAT_PRESET_ID)
+        assertEquals(BUNDLED_RONG_ID, legacyChat.switchedMode(CHAT_PRESET_ID).presetId)
+        val noChatPreset = book.switchedMode(null)
+        assertEquals(BUNDLED_RONG_ID, noChatPreset.presetId)
+    }
+
     @Test fun stampedLinesBecomeSeparateBubblesWithStoryTime() {
         val raw = "[18:04] 在。\n[18:05] 刚把水烧上，你到了跟我说一声。"
         val bubbles = ChatBubbles.parse(raw)
@@ -77,9 +93,11 @@ class ChatModeTest {
         assertEquals("细语 · 聊天模式", preset.name)
         assertTrue(preset.entries.any { it.marker && it.id == "chatHistory" })
         val main = preset.entries.first { it.id == "main" }
-        assertTrue(main.content.contains("[18:04]"))
-        assertTrue(main.content.contains("默认只发 1 行"))
+        assertTrue(main.content.contains("从没见过面"))
         assertTrue(main.content.contains("第一人称"))
+        listOf("chat-time", "chat-persona", "chat-mood", "chat-format", "chat-example").forEach { id -> assertTrue("missing $id", preset.entries.any { it.id == id }) }
+        assertTrue(preset.entries.first { it.id == "chat-format" }.content.contains("[10-16 21:06]"))
+        assertTrue(preset.entries.first { it.id == "chat-mood" }.content.contains("4–5 条"))
         assertFalse(preset.entries.any { it.id == "dialogueExamples" })
         val regex = preset.regexScripts.first { it.str("id") == "chat-strip-bubble-tags" }
         val timeRegex = preset.regexScripts.first { it.str("id") == "chat-strip-time-prefix" }
@@ -94,7 +112,21 @@ class ChatModeTest {
         val story = Story(characterId = "c", title = "聊天", messages = listOf(Message(role = "user", text = "在吗")))
         val prompt = PromptEngine.build(Character(name = "Mio", description = "书店店主"), Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
         assertTrue(prompt.contains("书店店主"))
-        assertTrue(prompt.contains("[18:04]") || prompt.contains("[20:32]"))
+        assertTrue(prompt.contains("[10-16 20:12]") || prompt.contains("[10-16 19:40]"))
+        assertTrue(prompt.contains("从没见过面"))
+        assertTrue(prompt.contains("情绪与条数") || prompt.contains("4–5 条"))
+        assertFalse(prompt.contains("{{time}}"))
+        assertFalse(prompt.contains("{{lastchat}}"))
+    }
+
+    @Test fun characterSystemPromptCannotOverrideChatInstructions() {
+        val preset = chatPreset()
+        val character = Character(name = "Mio", systemPrompt = "以第三人称叙述，写小说正文。", postHistoryInstructions = "保持小说旁白。")
+        val story = Story(characterId = "c", title = "聊天", messages = listOf(Message(role = "user", text = "在吗")))
+        val prompt = PromptEngine.build(character, Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
+        assertTrue(prompt.contains("从没见过面"))
+        assertFalse(prompt.contains("以第三人称叙述"))
+        assertFalse(prompt.contains("保持小说旁白"))
         assertTrue(prompt.contains("在吗"))
         assertFalse(prompt.contains("<story_plot>"))
         assertFalse(prompt.contains("STORY_PLOT_OUTPUT"))
@@ -125,10 +157,22 @@ class ChatModeTest {
         val chat = chatPreset().copy(id = CHAT_PRESET_ID)
         val data = AppData().withCurrentBundledPreset(rong, chat)
         assertEquals(listOf(BUNDLED_RONG_ID, CHAT_PRESET_ID), data.presets.map { it.id })
-        assertEquals(9, data.bundledPresetVersion)
+        assertEquals(16, data.bundledPresetVersion)
         assertEquals(data, data.withCurrentBundledPreset(rong, chat))
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

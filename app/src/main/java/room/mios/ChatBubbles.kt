@@ -1,15 +1,17 @@
 package room.mios
 
-/** One visible IM bubble. [pauseMs] is the beat before it appears; [label] is the story time stamp when provided. */
+/** One visible IM bubble. [pauseMs] is the beat before it appears; [label] is the story time shown on the bubble. */
 data class ChatBubble(val text: String, val pauseMs: Int = 0, val label: String = "")
 
 /**
  * Splits a model reply into IM bubbles. The chat preset asks for one message per line, prefixed with the story
- * time, e.g. `[18:04] 在。` / `[18:05] 刚把灯留着`. Line starts drive the split; `<msg>` tags remain supported for
- * older replies, and a long single paragraph is split at a sentence boundary as a last resort.
+ * date and time, e.g. `[10-16 21:06] 在。`; the date is kept for pacing and continuity but only the time is shown.
+ * `<msg>` tags remain supported for older replies, and a long single paragraph is split as a last resort.
  */
 object ChatBubbles {
-    private val stampedLine = Regex("^\\s*\\[\\s*(\\d{1,2}[:：]\\d{2})\\s*]\\s*(.+)$")
+    // `[MM-DD HH:MM]`, `[YYYY-MM-DD HH:MM]` or the legacy `[HH:MM]`.
+    private val stampedLine = Regex("^\\s*\\[\\s*(?:(\\d{4})-)?(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2})[:：](\\d{2})\\s*]\\s*(.+)$")
+    private val legacyLine = Regex("^\\s*\\[\\s*(\\d{1,2})[:：](\\d{2})\\s*]\\s*(.+)$")
     private val closed = Regex("<msg>([\\s\\S]*?)</msg>", RegexOption.IGNORE_CASE)
     private val pauseTag = Regex("<pause(?:\\s+(long|\\d+(?:\\.\\d+)?))?\\s*/?>", RegexOption.IGNORE_CASE)
     private val wrappers = listOf(
@@ -21,7 +23,31 @@ object ChatBubbles {
     )
     private val fence = Regex("^```[a-zA-Z]*\\s*|\\s*```$")
     private val sentence = Regex("[^。！？!?…~～\\n]+[。！？!?…~～\\n]+|[^。！？!?…~～\\n]+$")
-    private val minuteLabel = Regex("^(\\d{1,2})[:：](\\d{2})$")
+
+    private data class Stamp(val label: String, val absoluteMinutes: Int)
+
+    private fun stamp(line: String): Stamp? {
+        stampedLine.find(line)?.let { match ->
+            val hour = match.groupValues[4].toIntOrNull() ?: return@let
+            val minute = match.groupValues[5].toIntOrNull() ?: return@let
+            val month = match.groupValues[2].toIntOrNull() ?: 0
+            val day = match.groupValues[3].toIntOrNull() ?: 0
+            val absolute = (month * 31 + day) * 1440 + hour * 60 + minute
+            return Stamp("%02d:%02d".format(hour, minute), absolute)
+        }
+        legacyLine.find(line)?.let { match ->
+            val hour = match.groupValues[1].toIntOrNull() ?: return@let
+            val minute = match.groupValues[2].toIntOrNull() ?: return@let
+            return Stamp("%02d:%02d".format(hour, minute), hour * 60 + minute)
+        }
+        return null
+    }
+
+    private fun contentOf(line: String): String {
+        stampedLine.find(line)?.let { return it.groupValues[6] }
+        legacyLine.find(line)?.let { return it.groupValues[3] }
+        return line
+    }
 
     /** `null` beat = no pause tag; `long` ≈ 1.4s; a number is seconds. */
     private fun beat(segment: String): Int {
@@ -34,20 +60,15 @@ object ChatBubbles {
         }
     }
 
-    private fun minutes(label: String): Int? {
-        val match = minuteLabel.find(label) ?: return null
-        return match.groupValues[1].toIntOrNull()?.times(60)?.plus(match.groupValues[2].toIntOrNull() ?: 0)
-    }
-
     /** Gap between two stamped lines becomes the beat before the next bubble. */
-    private fun gapMs(previous: String, next: String): Int {
-        val a = minutes(previous) ?: return 600
-        val b = minutes(next) ?: return 600
-        return when (b - a) {
-            0, 1 -> 500
+    private fun gapMs(previous: Stamp?, next: Stamp?): Int {
+        if (previous == null || next == null) return 600
+        return when (next.absoluteMinutes - previous.absoluteMinutes) {
+            in Int.MIN_VALUE..1 -> 500
             in 2..4 -> 1400
-            else -> 2200
-        }.coerceAtLeast(300)
+            in 5..30 -> 2200
+            else -> 3000
+        }
     }
 
     fun clean(raw: String): String {
@@ -89,21 +110,24 @@ object ChatBubbles {
 
     private fun stamped(raw: String, seed: Int, split: Boolean): List<ChatBubble>? {
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
-        if (lines.isEmpty() || lines.none { stampedLine.matches(it) }) return null
+        if (lines.isEmpty() || lines.none { stamp(it) != null }) return null
         val bubbles = mutableListOf<ChatBubble>()
-        var previous = ""
+        var previous: Stamp? = null
         lines.forEach { line ->
-            val match = stampedLine.find(line)
-            val label = match?.groupValues?.get(1)?.replace('：', ':').orEmpty()
-            val text = clean(match?.groupValues?.get(2) ?: line)
+            val current = stamp(line)
+            val text = clean(contentOf(line))
             if (text.isBlank()) return@forEach
             val plan = if (split && lines.size == 1) bubblePlan(text, seed) else 1
-            val parts = splitInto(text, plan, label)
+            val parts = splitInto(text, plan, current?.label.orEmpty())
             parts.forEachIndexed { index, part ->
-                val gap = if (previous.isBlank() && index == 0) 0 else if (index == 0) gapMs(previous, label) else 600
-                bubbles += ChatBubble(part.text, gap + part.pauseMs, if (index == 0) label else "")
+                val gap = when {
+                    previous == null && index == 0 -> 0
+                    index == 0 -> gapMs(previous, current)
+                    else -> 600
+                }
+                bubbles += ChatBubble(part.text, gap + part.pauseMs, if (index == 0) current?.label.orEmpty() else "")
             }
-            previous = label
+            previous = current ?: previous
         }
         return bubbles.ifEmpty { null }
     }
@@ -131,13 +155,22 @@ object ChatBubbles {
         return bubbles
     }
 
+    /** Rewrites legacy `[HH:MM]` stamps to `[MM-DD HH:MM]` so chat history carries dates to the model. */
+    fun withDates(text: String, at: Long): String {
+        if (!text.contains("[")) return text
+        val zone = java.time.ZoneId.systemDefault()
+        val local = java.time.Instant.ofEpochMilli(at).atZone(zone)
+        val monthDay = "%02d-%02d".format(local.monthValue, local.dayOfMonth)
+        return text.lines().joinToString("\n") { line ->
+            val legacy = legacyLine.find(line) ?: return@joinToString line
+            "[$monthDay ${legacy.groupValues[1].padStart(2, '0')}:${legacy.groupValues[2]}] ${legacy.groupValues[3]}"
+        }
+    }
+
     /** True when the reply ends inside an unclosed `<msg>` block and more text is still streaming in. */
     fun awaitingText(raw: String): Boolean = raw.isNotBlank() && raw.lastIndexOf("<msg>", ignoreCase = true) > raw.lastIndexOf("</msg>", ignoreCase = true)
 
     /** Rough human typing time for a bubble, so short replies do not crawl and long ones are not instant. */
     fun typingMs(text: String): Int = (320 + text.length * 42).coerceIn(450, 2600)
 }
-
-
-
 

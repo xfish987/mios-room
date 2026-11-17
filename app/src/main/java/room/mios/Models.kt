@@ -38,6 +38,8 @@ fun newId() = UUID.randomUUID().toString()
     val lastOpened: Long = 0,
     val memoryEnabled: Boolean? = null,
     val mode: String = "book",
+    val bookPresetId: String = "",
+    val created: Long = 0,
 )
 @Serializable data class Memory(
     val id: String = newId(), val storyId: String, val content: String,
@@ -301,6 +303,14 @@ fun sampleData(): AppData {
     )
 }
 
+/** Switch presentation mode and keep the presets in sync: chat mode always uses the chat preset. */
+fun Story.switchedMode(chatPresetId: String?): Story = if (mode == "chat") {
+    val fallback = if (presetId == CHAT_PRESET_ID) BUNDLED_RONG_ID else presetId
+    copy(mode = "book", presetId = bookPresetId.ifBlank { fallback }, bookPresetId = "")
+} else {
+    copy(mode = "chat", bookPresetId = presetId, presetId = chatPresetId ?: presetId)
+}
+
 /** Fill the bundled character once, without changing a user's chosen portrait or restoring deleted characters. */
 fun AppData.withBundledMioAvatar(avatar: String): AppData = if (bundledMioAvatarVersion >= 1) this else copy(
     characters = characters.map { if (it.id == "mio" && it.avatarPng.isBlank()) it.copy(avatarPng = avatar) else it },
@@ -344,3 +354,4 @@ fun AppData.withBundledMioCard(): AppData {
         bundledMioCardVersion = 2,
     )
 }
+

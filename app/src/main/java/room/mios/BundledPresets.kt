@@ -8,7 +8,7 @@ const val RONG_STYLE_ID = "eni-v7-main-style-20260724"
 const val NOVEL_MODE_ID = "mio-novel-mode-v1"
 const val SCENE_INFO_ID = "43f8a625-93e6-46c0-9c20-b635c57e3b19"
 const val CHAT_PRESET_ID = "mio-chat-v1"
-private val CHAT_MAIN_PREFIXES = listOf("你把 {{char}} 当作正在和你发消息的人", "你就是 {{char}} 本人")
+private val CHAT_MAIN_PREFIXES = listOf("你把 {{char}} 当作正在和你发消息的人", "你就是 {{char}} 本人", "你就是 {{char}}，正在用手机")
 
 fun Context.bundledRongPreset(): Preset = assets.open("presets/rong-rhea-v8.json").bufferedReader().use {
     TavernPresets.read(it.readText(), "RONG × Rhea｜緋墨書房 V8-1").copy(id = BUNDLED_RONG_ID)
@@ -20,7 +20,7 @@ fun Context.bundledChatPreset(): Preset = assets.open("presets/mio-chat.json").b
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
 fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): AppData {
-    if (bundledPresetVersion >= 9) return this
+    if (bundledPresetVersion >= 16) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
     val merged = when {
         current == null -> bundled
@@ -70,9 +70,16 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
     return copy(
         presets = next,
         stories = stories.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 9
+        bundledPresetVersion = 16
     )
 }
+
+
+
+
+
+
+
 
 
 

@@ -16,7 +16,12 @@ object PromptEngine {
         return story.copy(options = story.options + (preset.id to overrides))
     }
     fun build(character: Character, persona: Persona, preset: Preset, story: Story, settings: Settings, memories: List<Memory>): List<ChatTurn> {
-        val macros = TavernMacros(mapOf("char" to character.name, "charifnotgroup" to character.name, "user" to persona.name, "description" to character.description, "personality" to character.personality, "scenario" to character.scenario, "persona" to persona.description, "lastusermessage" to story.messages.lastOrNull { it.role == "user" }?.text.orEmpty(), "original" to ""))
+        val nowMs = System.currentTimeMillis()
+        val timeline = chatTimeline(story, nowMs)
+        val dayFormat = java.text.SimpleDateFormat("yyyy-MM-dd EEEE", java.util.Locale.CHINA)
+        val timeFormat = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA)
+        val lastTalkText = timeline.lastChatAt?.let { dayFormat.format(java.util.Date(it)) + " " + timeFormat.format(java.util.Date(it)) } ?: "（没有记录）"
+        val macros = TavernMacros(mapOf("char" to character.name, "charifnotgroup" to character.name, "user" to persona.name, "description" to character.description, "personality" to character.personality, "scenario" to character.scenario, "persona" to persona.description, "lastusermessage" to story.messages.lastOrNull { it.role == "user" }?.text.orEmpty(), "time" to timeFormat.format(java.util.Date(nowMs)), "date" to dayFormat.format(java.util.Date(nowMs)), "lastchat" to lastTalkText, "chat_day" to timeline.dayIndex.toString(), "chat_gap" to timeline.gapDays.toString(), "original" to ""))
         val lore = WorldInfo.activated(character, story)
         fun world(position: String) = lore.filter { it.str("position", "before_char") == position }.joinToString("\n") { TavernRegex.apply(macros.expand(preset.source.str("wi_format", "{0}").replace("{0}", it.str("content"))), preset.regexScripts, 5, false, macros = macros) }
         val valid = story.messages.filter { it.text.isNotBlank() && it.status != "running" }
@@ -31,7 +36,8 @@ object PromptEngine {
                 val placement = if (message.role == "user") 1 else 2
                 val depth = valid.indexOfLast { it.id == message.id }.let { valid.lastIndex - it }
                 val expanded = TavernRegex.apply(expand(message.text), preset.regexScripts, placement, false, depth, edited = message.edited, macros = macros)
-                return ChatTurn(message.role, TavernRegex.apply(expanded, character.regexScripts, placement, false, depth, edited = message.edited, macros = macros))
+                val text = TavernRegex.apply(expanded, character.regexScripts, placement, false, depth, edited = message.edited, macros = macros)
+                return ChatTurn(message.role, if (preset.id == CHAT_PRESET_ID) ChatBubbles.withDates(text, message.time) else text)
             }
             val latest = lastUser?.let(::turn)
             val explicitLast = preset.entries.any { it.id == "userLastReply" }
@@ -112,4 +118,8 @@ object MemoryRanking {
         return rows.filter { scores.containsKey(it.id) }.sortedByDescending { scores[it.id] }.take(count)
     }
 }
+
+
+
+
 
