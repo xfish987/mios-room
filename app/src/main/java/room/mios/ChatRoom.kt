@@ -28,7 +28,7 @@ import kotlinx.coroutines.delay
 private sealed interface ChatEntry {
     val key: String
     data class Stamp(override val key: String, val at: Long) : ChatEntry
-    data class Bubble(override val key: String, val mine: Boolean, val text: String, val showName: Boolean, val message: Message) : ChatEntry
+    data class Bubble(override val key: String, val mine: Boolean, val text: String, val showName: Boolean, val label: String, val message: Message) : ChatEntry
     data class Typing(override val key: String, val beat: Int) : ChatEntry
 }
 
@@ -51,10 +51,14 @@ internal fun ChatRoom(
     LaunchedEffect(tail?.id, tail?.text) {
         val last = tail ?: return@LaunchedEffect
         if (last.role != "assistant") return@LaunchedEffect
-        val count = ChatBubbles.parse(last.text).size
-        if (count <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
+        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user")
+        if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
-        while (revealed < count) { delay(700); revealed++ }
+        while (revealed < bubbles.size) {
+            val next = bubbles[revealed]
+            delay((next.pauseMs + ChatBubbles.typingMs(next.text)).toLong())
+            revealed++
+        }
     }
 
     val entries = remember(messages, live, generating, revealed) {
@@ -64,11 +68,11 @@ internal fun ChatRoom(
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
                 val text = if (streamed) live.ifBlank { message.text } else message.text
-                var bubbles = ChatBubbles.parse(text, streamed)
+                var bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user")
                 if (!streamed && index == messages.lastIndex && message.role == "assistant") bubbles = bubbles.take(revealed.coerceAtLeast(1))
                 bubbles.forEachIndexed { position, bubble ->
-                    add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, message))
-                    if (bubble.pause > 0) add(ChatEntry.Typing("beat-${message.id}-$position", bubble.pause))
+                    add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, bubble.label, message))
+                    if (bubble.pauseMs > 0) add(ChatEntry.Typing("beat-${message.id}-$position", bubble.pauseMs))
                 }
                 if (streamed && (bubbles.isEmpty() || ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
             }
@@ -98,7 +102,7 @@ internal fun ChatRoom(
                 items(entries, key = { it.key }) { entry ->
                     when (entry) {
                         is ChatEntry.Stamp -> StampRow(entry.at)
-                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text) else CharacterBubble(character, entry.text, entry.showName) { onMessage(entry.message) }
+                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text, entry.label) else CharacterBubble(character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
                         is ChatEntry.Typing -> TypingRow()
                     }
                 }
@@ -135,12 +139,13 @@ private fun StampRow(at: Long) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun CharacterBubble(character: Character, text: String, showName: Boolean, onLongPress: () -> Unit) {
+private fun CharacterBubble(character: Character, text: String, showName: Boolean, label: String, onLongPress: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = if (showName) 16.dp else 0.dp)) { Avatar(character, 30) }
         Spacer(Modifier.width(8.dp))
         Column(Modifier.widthIn(max = 290.dp)) {
-            if (showName) Text(character.name, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+            if (showName && label.isNotBlank()) Text("${character.name} · $label", fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+            else if (showName) Text(character.name, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
             Surface(
                 shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
                 color = Color(0xF2FFFFFF), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCFFFFFF)),
@@ -152,8 +157,9 @@ private fun CharacterBubble(character: Character, text: String, showName: Boolea
 }
 
 @Composable
-private fun UserBubble(text: String) {
+private fun UserBubble(text: String, label: String) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.End) {
+        if (label.isNotBlank()) Text(label, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(end = 6.dp, top = 4.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
             color = Color(0xF0DCC6EA), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB))
@@ -171,3 +177,6 @@ private fun TypingRow() {
         }
     }
 }
+
+
+

@@ -1,5 +1,17 @@
 # 发布准备
 
+## 0.4.1 本机长期签名包（2026-11-17）
+
+- 交付 `release/mios-room-0.4.1-release.apk`：versionName 0.4.1、versionCode 11；88,116,867 字节，SHA-256 `75e43866bcb43d0ad9a559e04ab69d524b857ba8d9260fd8940f24b9f398dbdc`。
+- 沿用 0.3.1–0.4.0 长期签名，证书 `82d7121a…1af142e`，v2 校验通过；覆盖安装保留 0.4.0 的聊天与密钥数据。
+- `scripts/build-release.ps1 -LocalSigning`：102 项单元测试通过、Lint 0 errors / 27 warnings、release 构建与签名校验通过。
+- 内容：聊天回复改为「一行一条 + 行首故事时间」，应用按句拆分长回复；专属预设改第一人称直接聊天，聊天模式不注入角色卡输出格式；阅读模式自动去掉时间戳。
+- 真实 DeepSeek 抽测分行、拆分与模式切换；多条气泡动画观感与长会话性能仍需真机观察。
+
+剩余发布门槛：真机观感与长会话性能；实体手机验收；发布设备备份导出/恢复演练；Embedding / 记忆摘要真实调用；异机密钥恢复演练。
+
+以下保留历史记录。
+
 ## 0.4.0 本机长期签名包（2026-11-17）
 
 - 交付 `release/mios-room-0.4.0-release.apk`：versionName 0.4.0、versionCode 10；88,116,863 字节，SHA-256 `6ef270805414d3f6f520aaa31dbbb583301c2ba1a306b86084c67cf1a1cf37d4`。
@@ -79,3 +91,4 @@
 ## 当前迁移边界
 
 完整 AIRP / SillyTavern 浏览器扩展宿主、MVU/STscript、CHARX、多媒体资产下载、群聊、自动后台记忆整理、完整宏兼容和跨进程阅读位置仍未实现。以 [MIGRATION.md](MIGRATION.md) 与 [COMPATIBILITY.md](COMPATIBILITY.md) 为准，不作为本版已支持能力宣传。
+

@@ -8,6 +8,7 @@ const val RONG_STYLE_ID = "eni-v7-main-style-20260724"
 const val NOVEL_MODE_ID = "mio-novel-mode-v1"
 const val SCENE_INFO_ID = "43f8a625-93e6-46c0-9c20-b635c57e3b19"
 const val CHAT_PRESET_ID = "mio-chat-v1"
+private val CHAT_MAIN_PREFIXES = listOf("你把 {{char}} 当作正在和你发消息的人", "你就是 {{char}} 本人")
 
 fun Context.bundledRongPreset(): Preset = assets.open("presets/rong-rhea-v8.json").bufferedReader().use {
     TavernPresets.read(it.readText(), "RONG × Rhea｜緋墨書房 V8-1").copy(id = BUNDLED_RONG_ID)
@@ -19,7 +20,7 @@ fun Context.bundledChatPreset(): Preset = assets.open("presets/mio-chat.json").b
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
 fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): AppData {
-    if (bundledPresetVersion >= 5) return this
+    if (bundledPresetVersion >= 9) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
     val merged = when {
         current == null -> bundled
@@ -54,11 +55,26 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
         }
     }
     val retained = presets.filterNot { it.id == "gentle" }.map { if (it.id == BUNDLED_RONG_ID) merged else it }
-    val withRong = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained
+    var next = if (retained.none { it.id == BUNDLED_RONG_ID }) retained + merged else retained
+    if (chat != null) {
+        val index = next.indexOfFirst { it.id == chat.id }
+        if (index < 0) next = next + chat
+        else {
+            // Refresh our own previous chat preset; a user-edited one keeps its main entry and is left alone.
+            val main = next[index].entries.firstOrNull { it.id == "main" }
+            if (main != null && CHAT_MAIN_PREFIXES.any { main.content.contains(it) }) {
+                next = next.toMutableList().also { it[index] = chat }
+            }
+        }
+    }
     return copy(
-        presets = if (chat != null && withRong.none { it.id == chat.id }) withRong + chat else withRong,
+        presets = next,
         stories = stories.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 5
+        bundledPresetVersion = 9
     )
 }
+
+
+
+
 

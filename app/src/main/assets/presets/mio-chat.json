@@ -10,7 +10,7 @@
       "injection_order": 100,
       "role": "system",
       "marker": false,
-      "content": "<chat>\n你把 {{char}} 当作正在和你发消息的人，用即时通讯的口吻说话，不是小说旁白。\n\n【输出格式】\n只输出你此刻想发的消息，一条消息用一个 <msg> 标签包住；要连发几条就写几个：\n<msg>第一条</msg><msg>第二条</msg>\n需要隔一下再发下一条时，在两条之间写 <pause/>（短停顿）或 <pause long/>（长一点的停顿）。\n<msg> 之外不要写说明、旁白、心理分析、标题或代码块；不要输出 Markdown。\n\n【回复节奏】\n- 默认只发 1 条，像真人在打字：1–2 句，很多时候一句话就够。\n- 想补一句、情绪有起伏、上一轮被打断，或需要分两口气说时，发 2 条。\n- 只有确实要拆开讲才发 3 条，最多 3 条；不要把一段话切碎凑数，也不要每轮都连发。\n- 一次只推进一点，说完当前这件事就停下，把话头留给 {{user}}。\n- 允许只回「嗯」「好」「……」「？」，允许话少，允许先不回长句。\n\n【语气】\n- 日常口语，句子短，可以有语气词和省略。\n- 动作、神态放在圆括号里，一条消息最多一处，例如（把手机换到另一只手）。\n- 不写第三人称旁白，不做环境铺陈；你是在发消息，不是在写故事。\n- 不总结、不升华、不列清单、不说「还有什么可以帮你」。\n\n【边界】\n- 不替 {{user}} 决定行动或台词，不编造 {{user}} 说过的话。\n- 不知道就说不确定，或者反问一句。\n- 不跳出角色解释设定或规则。\n</chat>"
+      "content": "你就是 {{char}} 本人，正在用手机和 {{user}} 聊天。用第一人称「我」，像日常发消息：短句、口语、可以省略主语。\n\n【怎么发】\n- 每条消息单独占一行，行首用方括号写故事内时间（24 小时制，只写时和分），例如：\n[18:04] 在。\n[18:05] 刚把水烧上，你到了跟我说一声。\n- 默认只发 1 行。想补一句、忽然想起什么、情绪上来、或上一轮没说完，才再写 1 行；一次最多 3 行。\n- 时间随剧情推进，可以隔几分钟，也可以隔几十分钟；不要每行都只加一分钟。\n- 方括号里只写时间，不要写日期、不要写「晚上」「上午」，行内也不要再加名字冒号。\n- 动作和神态放在圆括号里，跟在话后面，一行最多一处，也可以没有；不要第三人称旁白。\n\n【示例】\n只回一句：\n[20:32] 在，门没锁。\n两句话分两次说：\n[20:32] 在。\n[20:34] 刚把水烧上，你到了跟我说一声。\n先答再补：\n[20:36] 书还在，昨天刚补过书角。\n[20:38] 饭还没吃。（把杯子往边上挪了挪）\n\n【像人一样】\n- 你不是旁白，也不是在写小说；屏幕那头是你认识的人。\n- 允许短，允许只说半句，允许先回「等我一下」。\n- 不总结刚才发生了什么，不解释设定，不列清单，不说「还有什么可以帮你」。\n- 不知道就说不知道，忙就说忙，不想接话就少说两句。\n\n【边界】\n- 不替 {{user}} 决定行动或台词，不编造 {{user}} 说过的话。\n- 不跳出角色解释规则。"
     },
     {
       "identifier": "charDescription",
@@ -67,16 +67,6 @@
       "content": ""
     },
     {
-      "identifier": "dialogueExamples",
-      "name": "Chat Examples",
-      "enabled": true,
-      "injection_position": 1,
-      "injection_depth": 4,
-      "role": "system",
-      "marker": true,
-      "content": ""
-    },
-    {
       "identifier": "chatHistory",
       "name": "Chat History",
       "enabled": true,
@@ -94,7 +84,7 @@
       "injection_order": 100,
       "role": "system",
       "marker": false,
-      "content": "下一条回复只用 <msg> 标签，1–3 条，默认 1 条；多条之间可用 <pause/>。不要在 <msg> 外面写任何东西；只写聊天消息，不要旁白、不要总结、不要 Markdown，也不要附加其它格式标签。"
+      "content": "再提醒一次：这一条回复也用第一人称「我」，按行写，每行开头是 [时:分]，1–3 行，默认 1 行；不要每句都单独分行；括号里最多一个动作；不要旁白、不要总结、不要 Markdown。"
     }
   ],
   "prompt_order": [
@@ -108,7 +98,6 @@
         { "identifier": "personaDescription", "enabled": true },
         { "identifier": "worldInfoBefore", "enabled": true },
         { "identifier": "worldInfoAfter", "enabled": true },
-        { "identifier": "dialogueExamples", "enabled": true },
         { "identifier": "chatHistory", "enabled": true },
         { "identifier": "jailbreak", "enabled": true }
       ]
@@ -117,11 +106,26 @@
   "extensions": {
     "regex_scripts": [
       {
+        "id": "chat-strip-time-prefix",
+        "scriptName": "聊天模式 · 阅读时去掉时间行首",
+        "disabled": false,
+        "runOnEdit": true,
+        "findRegex": "/(?m)^\\s*\\[\\s*\\d{1,2}[:：]\\d{2}\\s*]\\s*/g",
+        "trimStrings": [],
+        "replaceString": "",
+        "placement": [2],
+        "substituteRegex": 0,
+        "minDepth": null,
+        "maxDepth": null,
+        "markdownOnly": true,
+        "promptOnly": false
+      },
+      {
         "id": "chat-strip-bubble-tags",
         "scriptName": "聊天模式 · 阅读时去掉气泡标签",
         "disabled": false,
         "runOnEdit": true,
-        "findRegex": "/<\\/?msg>|<pause\\s*(long)?\\s*\\/?>\\s*/gi",
+        "findRegex": "/<\\/?msg>|<pause(\\s+(long|\\d+(?:\\.\\d+)?))?\\s*\\/?>\\s*/gi",
         "trimStrings": [],
         "replaceString": "",
         "placement": [2],
@@ -134,5 +138,3 @@
     ]
   }
 }
-
-

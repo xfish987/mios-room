@@ -1,5 +1,14 @@
 # 开发预览验收
 
+## 0.4.1 聊天模式：分行协议与第一人称（2026-11-17）
+
+- 协议改为「一行一条消息、行首故事时间」：模型输出 `[18:04] 在。`，解析器按行切分并把时间作为气泡标签；同一行内的多句话按句拆成 2–3 条，短句保持 1 条。设计见 [CHAT_MODE.md](CHAT_MODE.md)。
+- 单元测试 102 项通过（0 失败）。新增/更新：时间行首解析与标签、时间差停顿（0/2–4 分钟/更久）、单行两句拆分与短句保持、`<msg>` 兼容、长段落回退、阅读模式去掉时间戳（展示管线实测）、预设刷新只替换我们自己的旧版本、用户改过的预设保留。
+- 模拟器：覆盖安装 0.4.0 → 0.4.1 保留聊天会话与渠道密钥；`bundledPresetVersion` 9，内置聊天预设自动换成新版（旧版 `main` 会识别后替换，用户编辑过的保留）。
+- 真实 DeepSeek（deepseek-v4-pro）：模型输出 `[14:18] 还温着，刚续过水。我在看一本旧版的《雨天的书》，正好读到写秋雨的那段。`，应用按句拆成 2 条气泡并显示 14:18（`output/qa/0.4.1/70-two-bubbles.png`）；短单句回复保持 1 条；同一会话里连续三轮都按此规则渲染。
+- 交付包：`release/mios-room-0.4.1-release.apk`，88,116,867 字节，SHA-256 `75e43866bcb43d0ad9a559e04ab69d524b857ba8d9260fd8940f24b9f398dbdc`，证书与 0.3.x/0.4.0 一致。
+- 未验证：真机上多条气泡逐条出现动画的观感；长会话性能；实体手机；备份恢复演练；Embedding / 记忆摘要真实调用；跨会话时间线一致性（时间戳由模型给，不做校验）。
+
 ## 0.4.0 聊天模式（2026-11-17）
 
 - 设计与边界见 [CHAT_MODE.md](CHAT_MODE.md)。本版新增 `Story.mode`（`book`/`chat`）、首页「最近聊天」区、角色长按「开始聊天」、会话管理分组、会话内模式切换，以及捆绑预设「细语 · 聊天模式」（`mio-chat-v1`）。
@@ -159,5 +168,6 @@
 - 构建、46 项单元测试、8 项完整模拟器 UI 测试通过，Lint 0 错误（现有及版本/资源风格提示仍有警告）。末页按钮移动后额外通过 3 项导航、头像归属与空页回归测试。
 - 证据：output/qa/book-instrumentation-final.txt、book-progress-controls-test.txt、book-user-portrait.png、book-character-portrait.png、book-local-js.png、appearance-imported-font.png、appearance-imported-background.png、appearance-profile-persisted.png、book-directory.png。
 - 本轮未使用真实 API 凭据、未验证真实供应商流式调用或真实手机；APK 为本机 debug 签名开发预览。
+
 
 
