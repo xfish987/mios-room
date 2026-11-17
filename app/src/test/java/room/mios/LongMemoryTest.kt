@@ -70,4 +70,14 @@ class LongMemoryTest {
         assertTrue(recall.tokens <= 1000)
         assertTrue(LongMemory.recall(value, "s", "钥匙", emptyList(), "", 1).hits.isEmpty())
     }
+
+    @Test fun recallHonoursConfiguredLimit() {
+        val story = Story(characterId = "c", title = "限流", messages = listOf(Message(role = "user", text = "暗号是青鸟", sequence = 1)))
+        val memories = (1..20).map { i ->
+            Memory(storyId = story.id, kind = "summary", title = "暗号 $i", content = "暗号是青鸟，第 $i 条", sourceIds = listOf(story.messages.first().id), sources = listOf(LongMemory.source(story.messages.first())))
+        }
+        val data = AppData(stories = listOf(story), memories = memories)
+        val recall = LongMemory.recall(data, story.id, "暗号是什么", emptyList(), "", 100000, limit = 3)
+        assertTrue(recall.hits.size in 1..3)
+    }
 }

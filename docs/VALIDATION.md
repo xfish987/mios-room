@@ -1,6 +1,20 @@
 # 开发预览验收
 
+## 0.4.7 两种文风与长期记忆完善（2026-11-17）
+
+- 绯墨书房：`mio-classical-style-v1` 重写为晋江古风·仙侠笔调，新增 `mio-jinjiang-style-v1`（晋江文风），两条都在「主要文风（选一开启）」组内、互斥单选；升级时原地刷新这两条。
+- 真实 DeepSeek 抽测（阅读模式）：开古风后正文为半文半白古风；开晋江后 system prompt 含「晋江言情笔调」，正文为精致言情写法（`output/qa/0.4.7/14-classical.png`、`21-jinjiang-reply.png`）。
+- 记忆管理新增「总结表」页签：按片段聚合摘要 / 事实 / 来源 / 状态，可查看该段总结（`30-memory-overview.png` 打开后的页签）。
+- 概览新增自动整理开关与「距下次自动归档还差约 N 字符」；实测显示 1826 字符。
+- 代码：章节参与索引、`recallCount` 生效并加单测、异常回退预算统一、缺总结 key 不再中断索引、故事设置显示手动/总结/事实数量、新建会话继承 `memoryEnabled`。
+- 会话记忆持久化：在记忆管理开启后数据库为 `memoryEnabled: true`（`与 Lin 的聊天 · 1`）。
+- GLM 向量：`https://open.bigmodel.cn/api/paas/v4/embeddings`、`embedding-3`、512 维直连验证成功（2 条向量，`prompt_tokens=12`）。
+- 111 项单元测试通过；Lint 0 errors / 27 warnings；签名校验。
+- 交付包：`release/mios-room-0.4.7-release.apk`，88,135,135 字节，SHA-256 `cd0e7fac7c3ed7120dac0b4d8e2ff2b253faa9d26461b6341a781b720381ddb7`。
+- 未验证：GLM 向量在 App 内端到端（仅在 API 层验证 + 代码路径检查）；重启后开关的 UI 复检（数据库已确认持久化）；后台定时整理（设计上不做）。
+
 ## 0.4.6 会话切换、预设锁定与先回应（2026-11-17）
+ 会话切换、预设锁定与先回应（2026-11-17）
 
 - 模式切换改为会话切换：`latestSession()` 取同角色、同类型里最近的一段；不存在则新建。实测从聊天「回到阅读」打开了新建的阅读会话，数据库里原聊天仍为 `mode=chat, preset=mio-chat-v1`，新会话为 `mode=book, preset=rong-rhea-v8`（`output/qa/0.4.6/10-back-to-reading.png`）。
 - 聊天预设锁定：`withCurrentBundledPreset` 启动时把历史聊天会话的预设修正为 `mio-chat-v1`；故事设置里聊天会话只列聊天预设。单元测试 `chatStoriesAreLockedToTheChatPreset`、`latestSessionPicksTheMostRecentOfEachKind`。

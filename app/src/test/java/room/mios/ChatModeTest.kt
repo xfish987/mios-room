@@ -165,7 +165,7 @@ class ChatModeTest {
         val chat = chatPreset().copy(id = CHAT_PRESET_ID)
         val data = AppData().withCurrentBundledPreset(rong, chat)
         assertEquals(listOf(BUNDLED_RONG_ID, CHAT_PRESET_ID), data.presets.map { it.id })
-        assertEquals(17, data.bundledPresetVersion)
+        assertEquals(18, data.bundledPresetVersion)
         assertEquals(data, data.withCurrentBundledPreset(rong, chat))
     }
 }

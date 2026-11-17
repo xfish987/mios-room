@@ -3,6 +3,7 @@ package room.mios
 import android.content.Context
 
 const val BUNDLED_RONG_ID = "rong-rhea-v8"
+const val JINJIANG_STYLE_ID = "mio-jinjiang-style-v1"
 const val CLASSICAL_STYLE_ID = "mio-classical-style-v1"
 const val RONG_STYLE_ID = "eni-v7-main-style-20260724"
 const val NOVEL_MODE_ID = "mio-novel-mode-v1"
@@ -20,7 +21,7 @@ fun Context.bundledChatPreset(): Preset = assets.open("presets/mio-chat.json").b
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
 fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): AppData {
-    if (bundledPresetVersion >= 17) return this
+    if (bundledPresetVersion >= 18) return this
     val current = presets.firstOrNull { it.id == BUNDLED_RONG_ID }
     val merged = when {
         current == null -> bundled
@@ -48,6 +49,13 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
                     entries.add(at, addition)
                 }
             }
+            // Our own style entries are refreshed in place, so the classical/jinjiang wording reaches existing installs.
+            listOf(CLASSICAL_STYLE_ID, JINJIANG_STYLE_ID).forEach { id ->
+                val bundledEntry = bundled.entries.firstOrNull { it.id == id } ?: return@forEach
+                val at = entries.indexOfFirst { it.id == id }
+                if (at >= 0) entries[at] = bundledEntry
+                else entries.add(entries.indexOfFirst { it.id == CLASSICAL_STYLE_ID }.let { if (it < 0) entries.size else it + 1 }, bundledEntry)
+            }
             val regexes = preset.regexScripts.toMutableList()
             bundled.regexScripts.forEach { addition -> if (regexes.none { it.str("id") == addition.str("id") }) regexes.add(addition) }
             preset = preset.copy(entries = entries, regexScripts = regexes)
@@ -72,7 +80,7 @@ fun AppData.withCurrentBundledPreset(bundled: Preset, chat: Preset? = null): App
     return copy(
         presets = next,
         stories = locked.map { story -> story.copy(presetId = if (story.presetId == "gentle") BUNDLED_RONG_ID else story.presetId, options = story.options - "gentle") },
-        bundledPresetVersion = 17
+        bundledPresetVersion = 18
     )
 }
 

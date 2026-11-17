@@ -122,7 +122,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     var editingMemory by remember { mutableStateOf<Memory?>(null) }
     val busy by vm.memoryBusy.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
-    val memories = data.memories.filter { it.storyId == story.id && it.kind == "manual" && it.valid }
+    val allMemories = data.memories.filter { it.storyId == story.id && it.valid }
+    val memories = allMemories.filter { it.kind == "manual" }
+    val summaryCount = allMemories.count { it.kind == "summary" }
+    val factCount = allMemories.count { it.kind == "fact" }
     Page("故事设置", story.title, onBack) {
         item { Text("用户角色", fontSize = 14.sp, color = Muted) }
         items(data.personas) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(personaId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.personaId == p.id, onClick = { vm.updateStory(story.id) { it.copy(personaId = p.id) } }); Text(p.name) } }
@@ -131,10 +134,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         if (story.mode == "chat") item { Note("聊天模式固定使用聊天预设；其他预设只在阅读模式选择。") }
         items(presetChoices) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id) } }); Text(p.name, modifier = Modifier.weight(1f)) } }
         item { Row(verticalAlignment = Alignment.CenterVertically) { Text("置顶故事", modifier = Modifier.weight(1f)); Switch(checked = story.pinned, onCheckedChange = { value -> vm.updateStory(story.id) { it.copy(pinned = value) } }) } }
-        item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = RoomSerif, fontSize = 23.sp); Note("${memories.size} 条本地记忆。编辑或删除来源消息，会同步移除关联记忆。") }
+        item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = RoomSerif, fontSize = 23.sp); Note("${memories.size} 条手动 · $summaryCount 条总结 · $factCount 条事实。开启会话记忆与自动整理请在「记忆管理」中操作；来源被编辑后旧记忆会失效。") }
         item { OutlinedButton(onClick = { editingMemory = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth()) { Text("新增记忆") } }
         items(memories, key = { it.id }) { m -> Surface(shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(16.dp)) { Text(m.content, fontSize = 15.sp); Note(if (m.sourceIds.isEmpty()) "手动记忆" else "来自 ${m.sourceIds.size} 条消息"); Row(verticalAlignment = Alignment.CenterVertically) { Text(if (m.vector.isEmpty()) "尚未生成向量" else "已生成向量", fontSize = 12.sp, color = Muted, modifier = Modifier.weight(1f)); IconButton(onClick = { editingMemory = m }) { Glyph("edit", "编辑记忆") }; IconButton(onClick = { vm.deleteMemory(m.id) }) { Glyph("delete", "删除记忆") } } } } }
-        item { OutlinedButton(onClick = { vm.indexMemories(story.id) }, enabled = memories.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在调用向量 API…" else "调用 API 生成 / 更新向量") }; Note("只有点击按钮才生成索引。开启长期记忆后，发送聊天会调用向量 API 检索；接口失败时使用本地关键词召回。") }
+        item { OutlinedButton(onClick = { vm.indexMemories(story.id) }, enabled = allMemories.isNotEmpty() && !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在调用向量 API…" else "调用 API 生成 / 更新向量") }; Note("只有点击按钮才生成索引。开启长期记忆后，发送聊天会调用向量 API 检索；接口失败时使用本地关键词召回。") }
         item { Spacer(Modifier.height(16.dp)); TextButton(onClick = { confirmDelete = true }, enabled = running != story.id && !busy) { Text("删除这段故事", color = MaterialTheme.colorScheme.error) } }
     }
     editingMemory?.let { m -> TextEditorDialog("编辑记忆", m.content, onClose = { editingMemory = null }, onSave = { vm.saveMemory(m.copy(content = it)); editingMemory = null }) }

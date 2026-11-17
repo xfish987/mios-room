@@ -108,11 +108,12 @@ class BundledPresetsTest {
         val preset = bundled()
         val classical = preset.entries.first { it.id == CLASSICAL_STYLE_ID }
         val story = PromptEngine.toggle(Story(characterId = "mio", title = "古风", messages = listOf(Message(role = "user", text = "叩门问候"))), preset, classical, true)
+        assertTrue(preset.entries.any { it.id == JINJIANG_STYLE_ID })
         assertTrue(classical.exclusive)
         assertTrue(PromptEngine.enabled(classical, preset, story))
         assertFalse(PromptEngine.enabled(preset.entries.first { it.id == RONG_STYLE_ID }, preset, story))
         val prompt = PromptEngine.build(Character(name = "Mio"), Persona(name = "旅人"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
-        assertTrue(prompt.contains("中式古典古风文风指南"))
+        assertTrue(prompt.contains("晋江古风 · 仙侠笔调"))
         assertFalse(prompt.contains("# RONG 文學風格指南"))
         assertFalse(prompt.contains("{{setvar::rong_var_wenfeng"))
     }

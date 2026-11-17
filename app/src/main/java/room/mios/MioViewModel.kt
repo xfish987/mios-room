@@ -73,7 +73,7 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         while (data.value.stories.any { it.characterId == character.id && it.title == "$baseTitle · $count" }) count++
         val bookPresetId = template?.presetId ?: data.value.presets.first().id
         val presetId = if (isChat) data.value.presets.firstOrNull { it.id == CHAT_PRESET_ID }?.id ?: bookPresetId else bookPresetId
-        val story = Story(characterId = character.id, title = "$baseTitle · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = presetId, options = template?.options ?: emptyMap(), bookPresetId = if (isChat) bookPresetId else "", messages = if (isChat || character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis(), mode = mode, created = System.currentTimeMillis())
+        val story = Story(characterId = character.id, title = "$baseTitle · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = presetId, options = template?.options ?: emptyMap(), bookPresetId = if (isChat) bookPresetId else "", memoryEnabled = template?.memoryEnabled, messages = if (isChat || character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis(), mode = mode, created = System.currentTimeMillis())
         store.update { it.copy(stories = it.stories + story) }; open(story.id)
     }
     fun updateStory(id: String, block: (Story) -> Story) = action { store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) block(it) else it }) } }
@@ -151,7 +151,7 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                     val retrievalStart = System.nanoTime()
                     val (recall, mode) = try { memoryRunner.retrieve(id, query, if (regenerate) LongMemory.nextSequence(story) else Long.MAX_VALUE) }
                     catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { LongMemory.recall(store.data.first(), id, query, emptyList(), config.fingerprint(), config.memoryTokenBudget, if (regenerate) LongMemory.nextSequence(story) else Long.MAX_VALUE) to "keyword-unavailable" }
+                    catch (_: Exception) { LongMemory.recall(store.data.first(), id, query, emptyList(), config.fingerprint(), minOf(config.memoryTokenBudget, config.contextChars / 2), if (regenerate) LongMemory.nextSequence(story) else Long.MAX_VALUE, config.recallCount) to "keyword-unavailable" }
                     selected = recall.memories
                     runUpdate { it.copy(mode = mode, recall = recall.hits, memoryTokens = recall.tokens, retrievalMs = (System.nanoTime() - retrievalStart) / 1_000_000) }
                 }

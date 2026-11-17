@@ -20,7 +20,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-private val memoryKinds = linkedMapOf("overview" to "概览", "chapter" to "章节", "summary" to "片段", "event" to "事件", "fact" to "事实与说法", "raw" to "归档原文", "manual" to "手动", "recall" to "本次召回", "jobs" to "任务")
+private val memoryKinds = linkedMapOf("overview" to "概览", "table" to "总结表", "chapter" to "章节", "summary" to "片段", "event" to "事件", "fact" to "事实与说法", "raw" to "归档原文", "manual" to "手动", "recall" to "本次召回", "jobs" to "任务")
 private fun memoryKind(kind: String) = memoryKinds[kind] ?: kind
 private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "running" to "正在整理", "complete" to "已完成", "error" to "等待重试", "stale" to "来源已失效", "interrupted" to "已中断", "failed" to "失败", "stopped" to "已停止")[status] ?: status
 
@@ -31,6 +31,7 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
     var editing by remember { mutableStateOf<Memory?>(null) }
     var source by remember { mutableStateOf<Memory?>(null) }
     var model by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<MemorySegment?>(null) }
     val busy by vm.memoryBusy.collectAsStateWithLifecycle()
     val jobStory by vm.memoryJobStory.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
@@ -54,11 +55,13 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                 }
                 if (tab == "overview") {
                     item { ToggleRow("为这段故事启用长期记忆", enabled) { vm.setStoryMemory(story.id, it) } }
+                    item { ToggleRow("自动整理较早对话", config.memoryAutoOrganize) { vm.saveSettings(config.copy(memoryAutoOrganize = it), null, null) }; Note("开启后，每次回复完成会自动归档并整理较早的对话；总结与向量保存在本机，只有整理和补齐向量时才调用 API。") }
                     item {
                         Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("已归档 $archived / ${story.messages.size} 条原文", color = Ink)
                                 Text("已总结 $summarized 条 · $queued 个待处理任务 · $failed 个待重试", color = Muted, fontSize = 13.sp)
+                                Text("距下次自动归档还差约 ${(config.memoryChunkChars - story.messages.dropLast(6).filter { it.status == "complete" && it.text.isNotBlank() }.sumOf { it.text.length }).coerceAtLeast(0)} 字符", color = Muted, fontSize = 12.sp)
                                 Text("当前模型空间：${memories.count { it.valid && !it.disabled && it.vector.isNotEmpty() && it.fingerprint == config.fingerprint() && it.vectorHash == LongMemory.contentHash(it) }} 条向量", color = Muted, fontSize = 13.sp)
                                 LinearProgressIndicator(progress = { if (story.messages.isEmpty()) 0f else summarized.toFloat() / story.messages.size }, modifier = Modifier.fillMaxWidth().height(2.dp), color = Mauve, trackColor = Lilac)
                             }
@@ -78,6 +81,29 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                         Note("原文先保留在本机，整理失败可以重试。最近 6 条留作当前上下文；总结、事实与章节均关联原文，编辑来源后会失效。启动时不自动调用 API，待处理任务在明确整理或后续发送时继续。")
                     }
                     item { OutlinedButton(onClick = { editing = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Glyph("plus"); Spacer(Modifier.width(8.dp)); Text("新增手动记忆") } }
+                }
+                if (tab == "table") {
+                    if (segments.isEmpty()) item { Note("还没有总结。启用长期记忆并归档后，较早的对话会在这里按段列出。") }
+                    items(segments.sortedBy { it.ordinal }, key = { "segment-" + it.id }) { segment ->
+                        val ids = segment.sources.map { it.id }.toSet()
+                        val summaries = memories.filter { it.kind == "summary" && it.sourceIds.any { id -> id in ids } }
+                        val facts = memories.filter { it.kind == "fact" && it.sourceIds.any { id -> id in ids } }
+                        Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("第 ${segment.ordinal} 段 · ${taskStatus(segment.status)}", color = Ink, modifier = Modifier.weight(1f), fontSize = 15.sp)
+                                    Text("${segment.sources.size} 条来源", color = Muted, fontSize = 12.sp)
+                                }
+                                Text(summaries.firstOrNull()?.title ?: "（尚未生成摘要）", fontFamily = RoomSerif, fontSize = 17.sp, color = Ink)
+                                Text("${summaries.size} 条摘要 · ${facts.size} 条事实 · ${segment.rawText.length} 字符原文", color = Muted, fontSize = 12.sp)
+                                if (segment.error.isNotBlank()) Text(segment.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                                Row {
+                                    TextButton(onClick = { viewing = segment }, enabled = summaries.isNotEmpty() || facts.isNotEmpty()) { Text("查看总结") }
+                                    TextButton(onClick = { source = Memory(storyId = story.id, content = segment.rawText, title = "任务原文", sourceIds = segment.sources.map { it.id }, sources = segment.sources) }) { Text("原文") }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (tab !in setOf("recall", "jobs")) {
                     item { Field("搜索记忆", query, { query = it }); ToggleRow("显示失效记录", showInvalid) { showInvalid = it } }
@@ -125,7 +151,7 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                         var expanded by rememberSaveable(run.id) { mutableStateOf(false) }
                         Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("${mapOf("off" to "记忆关闭", "keyword" to "本地关键词", "hybrid" to "关键词＋向量", "hybrid-cache" to "混合召回 · 查询缓存", "keyword-timeout" to "向量超时 · 关键词回退", "keyword-unavailable" to "记忆暂不可用 · 当前上下文")[run.mode] ?: run.mode} · ${taskStatus(run.status)}", color = Ink)
+                                Text("${mapOf("off" to "记忆关闭", "preparing" to "准备中", "keyword" to "本地关键词", "hybrid" to "关键词＋向量", "hybrid-cache" to "混合召回 · 查询缓存", "keyword-timeout" to "向量超时 · 关键词回退", "keyword-unavailable" to "记忆暂不可用 · 当前上下文")[run.mode] ?: run.mode} · ${taskStatus(run.status)}", color = Ink)
                                 Text("召回 ${run.recall.size} 条 · 记忆预算 ${run.memoryTokens} · 提示词 ${run.promptChars} 字符", color = Muted, fontSize = 12.sp)
                                 Text("检索 ${run.retrievalMs} ms · 首字 ${run.firstTokenMs?.let { "$it ms" } ?: "—"} · 总计 ${run.totalMs} ms", color = Muted, fontSize = 12.sp)
                                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起召回条目" else "查看召回条目") }
@@ -155,6 +181,17 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
         }
     }
     source?.let { memory -> MemorySourcePanel(story, memory, { source = null }, { id -> source = null; onJump(id) }) }
+    viewing?.let { segment ->
+        val ids = segment.sources.map { it.id }.toSet()
+        val summaries = memories.filter { it.kind == "summary" && it.sourceIds.any { id -> id in ids } }
+        val facts = memories.filter { it.kind == "fact" && it.sourceIds.any { id -> id in ids } }
+        AlertDialog(onDismissRequest = { viewing = null }, title = { Text("第 ${segment.ordinal} 段总结") }, text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                summaries.forEach { Text(it.title, fontFamily = RoomSerif, fontSize = 16.sp); Text(it.content, fontSize = 13.sp, lineHeight = 21.sp) }
+                if (facts.isNotEmpty()) { Text("事实与说法", color = Mauve, fontSize = 13.sp); facts.take(6).forEach { Text("· " + it.content.take(120), fontSize = 12.sp, lineHeight = 20.sp) } }
+            }
+        }, confirmButton = { TextButton(onClick = { viewing = null }) { Text("关闭") } })
+    }
     if (model) LongMemoryModelEditor(config, vm) { model = false }
 }
 

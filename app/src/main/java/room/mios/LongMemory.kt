@@ -148,7 +148,7 @@ object LongMemory {
         return buildSet { Regex("[a-z0-9_]{2,}").findAll(clean).forEach { add(it.value) }; Regex("[\\p{IsHan}]+").findAll(clean).forEach { run -> if (run.value.length == 1) add(run.value) else run.value.windowed(2).filterNot { it in stop }.forEach(::add) } }
     }
 
-    fun recall(data: AppData, storyId: String, query: String, vector: List<Float>, modelKey: String, budget: Int, beforeSequence: Long = Long.MAX_VALUE): MemoryRecall {
+    fun recall(data: AppData, storyId: String, query: String, vector: List<Float>, modelKey: String, budget: Int, beforeSequence: Long = Long.MAX_VALUE, limit: Int = 12): MemoryRecall {
         val story = data.stories.find { it.id == storyId } ?: return MemoryRecall(emptyList(), emptyList(), 0)
         val list = data.memories.filter { memory -> memory.storyId == storyId && memory.valid && !memory.disabled && validSources(story, memory.sources) && memory.sources.all { it.sequence < beforeSequence } && memory.sourceIds.all { id -> story.messages.any { it.id == id } } }
         var expanded = query.takeLast(1800)
@@ -163,11 +163,11 @@ object LongMemory {
             if (memory.id in scores) scores[memory.id] = ((scores[memory.id] ?: 0.0) + if (memory.manual) .02 else 0.0) * when (memory.kind) { "raw" -> .85; "chapter" -> .7; else -> 1.0 }
             if (memory.pinned) scores[memory.id] = (scores[memory.id] ?: 0.0) + 1.0
         }
-        val ranked = scores.entries.sortedByDescending { it.value }.take(40).map { it.key }
+        val ranked = scores.entries.sortedByDescending { it.value }.take((limit * 3).coerceAtLeast(20)).map { it.key }
         val candidates = (ranked.filter { id -> list.any { it.id == id && it.pinned } } + ranked + list.filter { it.kind == "summary" }.takeLast(2).map { it.id }).distinct()
         val selected = mutableListOf<Memory>(); val hits = mutableListOf<MemoryHit>(); val seenContent = mutableSetOf<String>(); val covered = mutableSetOf<String>(); var used = 0
         candidates.forEach { id ->
-            if (selected.size >= 12) return@forEach
+            if (selected.size >= limit) return@forEach
             val memory = list.first { it.id == id }; val contentKey = hash(memory.content.replace(Regex("\\s"), ""))
             if (contentKey in seenContent || (memory.kind == "raw" && memory.sourceIds.isNotEmpty() && memory.sourceIds.all { it in covered })) return@forEach
             val limit = when (memory.kind) { "chapter" -> 2200; "raw" -> 600; else -> 1600 }

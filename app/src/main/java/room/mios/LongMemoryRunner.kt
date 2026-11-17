@@ -39,7 +39,10 @@ class LongMemoryRunner(
             val segment = data.memorySegments.filter { it.storyId == storyId && it.status in setOf("pending", "error") && it.attempts < 5 && it.nextRetry <= System.currentTimeMillis() }.minByOrNull { it.created } ?: break
             val summaryConfig = if (config.summaryUseChatModel) config else config.copy(baseUrl = config.summaryUrl, model = config.summaryModel)
             val key = secret(if (config.summaryUseChatModel) "channel_${config.activeChannelId}" else "summary")
-            require(key.isNotBlank() && summaryConfig.model.isNotBlank()) { "请先配置总结模型及密钥；归档原文已保留。" }
+            if (key.isBlank() || summaryConfig.model.isBlank()) {
+                update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "running") it.copy(error = "未配置总结模型或密钥，原文已保留") else it }) }
+                break
+            }
             update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "stale") it.copy(status = "running", attempts = it.attempts + 1, error = "") else it }) }
             try {
                 val result = jobsApi.summarize(summaryConfig, key, segment.rawText)
@@ -64,7 +67,7 @@ class LongMemoryRunner(
             if (!(story.memoryEnabled ?: config.memoryEnabled)) return
             val key = secret("embedding")
             if (key.isBlank()) return
-            val candidates = data.memories.filter { it.storyId == storyId && it.valid && !it.disabled && it.kind != "chapter" && LongMemory.validSources(story, it.sources) && (it.fingerprint != config.fingerprint() || it.vector.isEmpty() || it.vectorHash != LongMemory.contentHash(it)) }.take(3)
+            val candidates = data.memories.filter { it.storyId == storyId && it.valid && !it.disabled && LongMemory.validSources(story, it.sources) && (it.fingerprint != config.fingerprint() || it.vector.isEmpty() || it.vectorHash != LongMemory.contentHash(it)) }.take(3)
             if (candidates.isEmpty()) return
             val vectors = jobsApi.embeddings(config, key, candidates.map { it.title + "\n" + it.content })
             if (paused || settings().fingerprint() != config.fingerprint()) return
