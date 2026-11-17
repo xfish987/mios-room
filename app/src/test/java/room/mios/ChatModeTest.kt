@@ -40,24 +40,22 @@ class ChatModeTest {
         assertTrue(shown.contains("在。")); assertTrue(shown.contains("刚烧上水。"))
     }
 
-    @Test fun twoSentencesInOneLineBecomeTwoBubbles() {
-        val one = ChatBubbles.parse("[14:16] 茶还是淡些，我记着。另一条，你想问什么？")
-        assertEquals(2, one.size)
-        assertEquals("14:16", one.first().label)
-        assertEquals("茶还是淡些，我记着。", one.first().text)
-        assertEquals("另一条，你想问什么？", one[1].text)
-        assertEquals(1, ChatBubbles.parse("[14:16] 嗯，在。").size)
+    @Test fun bubbleCountVariesBetweenOneAndThreePerMessage() {
+        val text = "[14:16] 茶还是淡些，我记着。另一条，你想问什么？"
+        val counts = (1..8).map { seed -> ChatBubbles.parse(text, splitLongReplies = true, seed = seed).size }
+        assertTrue(counts.all { it in 1..3 })
+        assertTrue("同一段文本不应固定 2 条：$counts", counts.distinct().size >= 2)
+        assertEquals(1, ChatBubbles.parse("[14:16] 嗯，在。", splitLongReplies = true, seed = 7).size)
+        assertEquals(1, ChatBubbles.parse(text, splitLongReplies = false, seed = 7).size)
     }
 
-    @Test fun longSingleParagraphSplitsIntoTwoBubblesAndShortOneStays() {
-        val long = "我把窗边那张桌子擦了，杯垫也换了新的。你上次说要找的那本诗集，我在二楼靠窗那架找到了，书口有点旧。"
-        val split = ChatBubbles.parse(long, splitLongReplies = true)
-        assertEquals(2, split.size)
-        assertEquals(600, split[1].pauseMs)
-        assertEquals(1, ChatBubbles.parse(long).size)
-        assertEquals(1, ChatBubbles.parse("嗯，在。", splitLongReplies = true).size)
-        assertEquals(1, ChatBubbles.parse("在。", splitLongReplies = true).size)
-        assertEquals(1, ChatBubbles.parse(long, splitLongReplies = false).size)
+    @Test fun splitIntoDistributesWholeSentencesAndKeepsShortReplies() {
+        val text = "我把窗边那张桌子擦了，杯垫也换了新的。你上次说要找的那本诗集，我在二楼靠窗那架找到了。书口有点旧，我用浆糊补了一下。"
+        assertEquals(3, ChatBubbles.splitInto(text, 3).size)
+        assertEquals(2, ChatBubbles.splitInto(text, 2).size)
+        assertEquals(1, ChatBubbles.splitInto(text, 1).size)
+        assertTrue(ChatBubbles.splitInto(text, 3).all { it.text.isNotBlank() })
+        assertEquals(1, ChatBubbles.splitInto("嗯，在。", 3).size)
     }
 
     @Test fun numericPauseIsSecondsAndTypingTimeScalesWithLength() {
@@ -131,6 +129,8 @@ class ChatModeTest {
         assertEquals(data, data.withCurrentBundledPreset(rong, chat))
     }
 }
+
+
 
 
 

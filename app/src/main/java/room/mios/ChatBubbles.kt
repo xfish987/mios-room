@@ -56,22 +56,38 @@ object ChatBubbles {
         return text.trim().replace(fence, "").trim()
     }
 
+    private fun sentencesOf(text: String): List<String> =
+        sentence.findAll(text).map { it.value.trim() }.filter { it.isNotBlank() }.toList()
+
     /**
-     * Sentences of one bubble become consecutive messages when there is more than one thought: a short
-     * acknowledgement stays as one message, while two or three distinct sentences read like separate sends.
+     * How many bubbles one reply becomes. Sentence count sets the ceiling (1..3), and a per-message seed
+     * picks where inside that range this turn lands, so consecutive replies do not all look like two bubbles.
      */
-    private fun splitSentences(text: String, label: String = ""): List<ChatBubble> {
-        if (text.length < 16) return listOf(ChatBubble(text, 0, label))
-        val sentences = sentence.findAll(text).map { it.value.trim() }.filter { it.isNotBlank() }.toList()
-        if (sentences.size < 2) return listOf(ChatBubble(text, 0, label))
-        val groups = if (sentences.size <= 3) sentences.map { listOf(it) }
-        else sentences.take(2).map { listOf(it) } + listOf(sentences.drop(2))
-        return groups.mapIndexed { index, group ->
-            ChatBubble(group.joinToString("").trim(), if (index == 0) 0 else 600, if (index == 0) label else "")
+    fun bubblePlan(text: String, seed: Int): Int {
+        if (text.length < 16) return 1
+        val count = sentencesOf(text).size
+        if (count < 2) return 1
+        val ceiling = minOf(count, 3)
+        val spread = seed.ushr(1) + text.length
+        return 1 + (spread % ceiling)
+    }
+
+    /** Split [text] into exactly [count] bubbles, distributing whole sentences as evenly as possible. */
+    fun splitInto(text: String, count: Int, label: String = ""): List<ChatBubble> {
+        val sentences = sentencesOf(text)
+        if (count <= 1 || sentences.size < 2) return listOf(ChatBubble(text, 0, label))
+        val buckets = minOf(count, sentences.size)
+        val groups = (0 until buckets).map { index ->
+            val from = index * sentences.size / buckets
+            val to = (index + 1) * sentences.size / buckets
+            sentences.subList(from, to).joinToString("").trim()
+        }.filter { it.isNotBlank() }
+        return groups.mapIndexed { index, part ->
+            ChatBubble(part, if (index == 0) 0 else 600, if (index == 0) label else "")
         }
     }
 
-    private fun stamped(raw: String): List<ChatBubble>? {
+    private fun stamped(raw: String, seed: Int, split: Boolean): List<ChatBubble>? {
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
         if (lines.isEmpty() || lines.none { stampedLine.matches(it) }) return null
         val bubbles = mutableListOf<ChatBubble>()
@@ -81,7 +97,8 @@ object ChatBubbles {
             val label = match?.groupValues?.get(1)?.replace('：', ':').orEmpty()
             val text = clean(match?.groupValues?.get(2) ?: line)
             if (text.isBlank()) return@forEach
-            val parts = splitSentences(text, label)
+            val plan = if (split && lines.size == 1) bubblePlan(text, seed) else 1
+            val parts = splitInto(text, plan, label)
             parts.forEachIndexed { index, part ->
                 val gap = if (previous.isBlank() && index == 0) 0 else if (index == 0) gapMs(previous, label) else 600
                 bubbles += ChatBubble(part.text, gap + part.pauseMs, if (index == 0) label else "")
@@ -92,12 +109,12 @@ object ChatBubbles {
     }
 
     /** Bubbles from stamped lines first, then `<msg>` blocks, then a single (optionally split) paragraph. */
-    fun parse(raw: String, streaming: Boolean = false, splitLongReplies: Boolean = false): List<ChatBubble> {
-        stamped(raw)?.let { return it }
+    fun parse(raw: String, streaming: Boolean = false, splitLongReplies: Boolean = false, seed: Int = 0): List<ChatBubble> {
+        stamped(raw, seed, splitLongReplies)?.let { return it }
         if (!raw.contains("<msg", ignoreCase = true)) {
             val text = clean(raw)
             if (text.isBlank()) return emptyList()
-            return if (splitLongReplies) splitSentences(text) else listOf(ChatBubble(text))
+            return if (splitLongReplies) splitInto(text, bubblePlan(text, seed)) else listOf(ChatBubble(text))
         }
         val bubbles = mutableListOf<ChatBubble>()
         var cursor = 0
@@ -110,7 +127,7 @@ object ChatBubbles {
         val tail = raw.substring(cursor)
         val open = clean(tail)
         if (open.isNotBlank()) bubbles += ChatBubble(open, beat(tail))
-        if (bubbles.size == 1 && splitLongReplies && !streaming) return splitSentences(bubbles.single().text)
+        if (bubbles.size == 1 && splitLongReplies && !streaming) return splitInto(bubbles.single().text, bubblePlan(bubbles.single().text, seed))
         return bubbles
     }
 
@@ -120,5 +137,7 @@ object ChatBubbles {
     /** Rough human typing time for a bubble, so short replies do not crawl and long ones are not instant. */
     fun typingMs(text: String): Int = (320 + text.length * 42).coerceIn(450, 2600)
 }
+
+
 
 

@@ -51,7 +51,7 @@ internal fun ChatRoom(
     LaunchedEffect(tail?.id, tail?.text) {
         val last = tail ?: return@LaunchedEffect
         if (last.role != "assistant") return@LaunchedEffect
-        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user")
+        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user", seed = last.id.hashCode())
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
         while (revealed < bubbles.size) {
@@ -68,7 +68,7 @@ internal fun ChatRoom(
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
                 val text = if (streamed) live.ifBlank { message.text } else message.text
-                var bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user")
+                var bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user", seed = message.id.hashCode())
                 if (!streamed && index == messages.lastIndex && message.role == "assistant") bubbles = bubbles.take(revealed.coerceAtLeast(1))
                 bubbles.forEachIndexed { position, bubble ->
                     add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, bubble.label, message))
@@ -177,6 +177,7 @@ private fun TypingRow() {
         }
     }
 }
+
 
 
 

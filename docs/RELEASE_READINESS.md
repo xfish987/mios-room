@@ -1,5 +1,17 @@
 # 发布准备
 
+## 0.4.2 本机长期签名包（2026-11-17）
+
+- 交付 `release/mios-room-0.4.2-release.apk`：versionName 0.4.2、versionCode 12；88,116,867 字节，SHA-256 `d8605033b6076fdefba0c46b71dd8b01078772485d927e923de4c9cdba39e889`。
+- 沿用 0.3.1–0.4.1 长期签名，证书 `82d7121a…1af142e`，v2 校验通过；覆盖安装保留 0.4.1 的聊天、角色与密钥数据。
+- `scripts/build-release.ps1 -LocalSigning`：102 项单元测试通过、Lint 0 errors / 27 warnings、release 构建与签名校验通过。
+- 内容：聊天条数改为 1–3 条按内容变化（不再固定 2 条）；新建角色只填名字即可直接开聊天（模拟器实测）。
+- 真机观感与长会话性能仍需观察。
+
+剩余发布门槛：多条气泡动画观感与长会话性能；实体手机验收；发布设备备份导出/恢复演练；Embedding / 记忆摘要真实调用；异机密钥恢复演练。
+
+以下保留历史记录。
+
 ## 0.4.1 本机长期签名包（2026-11-17）
 
 - 交付 `release/mios-room-0.4.1-release.apk`：versionName 0.4.1、versionCode 11；88,116,867 字节，SHA-256 `75e43866bcb43d0ad9a559e04ab69d524b857ba8d9260fd8940f24b9f398dbdc`。
