@@ -14,6 +14,7 @@
 - 离线 smoke：4 项通过（阅读与会话选项、离线创建角色并重启保留、预设编辑无脏标记、AI/记忆设置入口）。
 - 未验证：Embedding / 记忆摘要的真实供应商调用（本轮只有聊天 key）；实体手机；发布设备上的备份导出/恢复演练；异机密钥恢复。
 - 过程说明：模型漏写状态标签时该页不显示状态栏，App 不伪造状态；当前只会「有则渲染、无则留白」。
+- 发布：已推送 `main`（`dc9415a`）并创建 tag `v0.3.4` 与 GitHub Release，附件为 `mios-room-0.3.4-release.apk` 与 `.sha256`：https://github.com/xfish987/mios-room/releases/tag/v0.3.4 。
 
 ## 0.3.4 正文 HTML/CSS/JS 渲染（2026-11-17）
 
