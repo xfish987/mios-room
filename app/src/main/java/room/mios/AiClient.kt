@@ -18,7 +18,8 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         val base = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions").removeSuffix("/models")
         val validation = request("$base/models", key, buildJsonObject {})
         http.newCall(validation.newBuilder().get().build()).execute().use { response ->
-            check(response.isSuccessful) { "拉取模型失败（HTTP ${response.code}）" }
+            if (!response.isSuccessful) throw failure(response.code, "拉取模型失败")
+            if (response.header("Content-Type").orEmpty().contains("text/html")) throw webPageInsteadOfApi()
             val root = codec.parseToJsonElement(response.body?.string() ?: error("模型列表为空")).jsonObject
             val models = root["data"]?.jsonArray?.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }?.filter { it.isNotBlank() }?.distinct()?.sorted() ?: error("无法识别模型列表")
             require(models.isNotEmpty()) { "此渠道没有可用模型，可手动填写模型名称" }
@@ -46,7 +47,8 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         current = call
         try {
             call.execute().use { response ->
-                check(response.isSuccessful) { "AI 请求失败（HTTP ${response.code}），请检查地址、密钥与模型。" }
+                if (!response.isSuccessful) throw failure(response.code, "AI 请求失败")
+                if (response.header("Content-Type").orEmpty().contains("text/html")) throw webPageInsteadOfApi()
                 val source = response.body?.source() ?: error("API 返回空响应")
                 val text = StringBuilder(messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content.orEmpty())
                 if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
@@ -104,7 +106,7 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         }
         val call = http.newBuilder().callTimeout(90, TimeUnit.SECONDS).build().newCall(request("$base/chat/completions", key, payload)); current = call
         try { call.execute().use { response ->
-            check(response.isSuccessful) { "总结请求失败（HTTP ${response.code}），原文已保留" }
+            if (!response.isSuccessful) throw IllegalStateException("总结请求失败（HTTP ${response.code}）：${httpHint(response.code)}，原文已保留")
             val choice = codec.parseToJsonElement(response.body?.string() ?: error("总结响应为空")).jsonObject["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: error("总结响应格式不正确")
             require(choice["finish_reason"]?.jsonPrimitive?.content == "stop") { "总结未完整生成，原文已保留" }
             val text = choice["message"]?.jsonObject?.get("content")?.jsonPrimitive?.content?.trim() ?: error("总结正文为空")
@@ -112,6 +114,17 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
             codec.decodeFromString<MemorySummary>(json).also(LongMemory::validate)
         } } finally { if (current === call) current = null }
     }
+    private fun failure(code: Int, action: String) = IllegalStateException("$action（HTTP $code）：${httpHint(code)}")
+    private fun httpHint(code: Int) = when (code) {
+        401 -> "API Key 无效或已失效，请重新保存密钥。"
+        403 -> "请求被拒绝，请确认密钥有访问权限，且地址以 /v1 结尾。"
+        400 -> "请求参数不被该模型接受（个别新模型只接受默认温度 / Top P），请调整生成参数后重试。"
+        404 -> "接口路径或模型不存在，请确认地址以 /v1 结尾，并与拉取到的模型名称完全一致。"
+        429 -> "请求过于频繁或额度已用尽，请稍后重试。"
+        in 500..599 -> "上游服务暂时不可用（如账号额度耗尽），请稍后重试或改用其他模型。"
+        else -> "请检查地址、密钥与模型。"
+    }
+    private fun webPageInsteadOfApi() = IllegalStateException("接口返回的是网页而不是 API 数据，请确认 API 地址（通常以 /v1 结尾）。")
     private fun normalizeVector(vector: List<Float>, dimensions: Int): List<Float> {
         require(vector.size == dimensions && vector.all { it.isFinite() }) { "向量维度与设置不一致" }
         val norm = kotlin.math.sqrt(vector.sumOf { it.toDouble() * it })

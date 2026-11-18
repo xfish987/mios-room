@@ -112,7 +112,7 @@ internal fun ChatRoom(
                 items(entries, key = { it.key }) { entry ->
                     when (entry) {
                         is ChatEntry.Stamp -> StampRow(entry.at)
-                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text, entry.label) else CharacterBubble(character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
+                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text, entry.label) { onMessage(entry.message) } else CharacterBubble(character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
                         is ChatEntry.Typing -> TypingRow()
                     }
                 }
@@ -163,13 +163,15 @@ private fun CharacterBubble(character: Character, text: String, showName: Boolea
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun UserBubble(text: String, label: String) {
+private fun UserBubble(text: String, label: String, onPress: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.End) {
         if (label.isNotBlank()) Text(label, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(end = 6.dp, top = 4.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
-            color = Color(0xF0DCC6EA), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB))
+            color = Color(0xF0DCC6EA), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB)),
+            modifier = Modifier.combinedClickable(onClick = onPress, onLongClick = onPress)
         ) { Text(text, modifier = Modifier.widthIn(max = 290.dp).padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF422C50)) }
     }
 }

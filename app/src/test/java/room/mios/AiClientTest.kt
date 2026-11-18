@@ -92,4 +92,21 @@ class AiClientTest {
         assertFalse(result.exceptionOrNull()?.message.orEmpty().contains("test-secret"))
         assertFalse(result.exceptionOrNull()?.message.orEmpty().contains("sensitive-provider-detail"))
     }
+    @Test fun httpStatusExplainsLikelyCauseWithoutServerBody() = runBlocking {
+        suspend fun chatError(): String = runCatching { client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hi"))) {} }.exceptionOrNull()?.message.orEmpty()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"message":"Model \"claude fable 5-2\" is not supported"}}"""))
+        val notFound = chatError()
+        assertTrue(notFound.contains("404")); assertTrue(notFound.contains("模型")); assertFalse(notFound.contains("not supported"))
+        server.enqueue(MockResponse().setResponseCode(503).setBody("upstream detail"))
+        val busy = chatError()
+        assertTrue(busy.contains("503")); assertTrue(busy.contains("稍后重试")); assertFalse(busy.contains("upstream detail"))
+    }
+    @Test fun htmlResponsePointsAtWrongBaseUrl() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody("<!doctype html><html><body>site</body></html>"))
+        val chat = runCatching { client.chat(Settings(baseUrl = url("/")), "test-key", listOf(ChatTurn("user", "hi"))) {} }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(chat.contains("网页"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody("<html></html>"))
+        val models = runCatching { client.models(url("/"), "test-key") }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(models.contains("网页"))
+    }
 }

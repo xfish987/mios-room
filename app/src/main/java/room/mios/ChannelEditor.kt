@@ -61,7 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 }
             }
             TextButton(onClick = { manual = !manual }) { Text(if (manual) "返回模型列表" else "无法拉取？手动填写") }
-            if (manual) Field("手动模型名称", value.model, { value = value.copy(model = it) }, hint = "仅用于渠道不提供模型列表的情况。")
+            if (manual) Field("手动模型名称", value.model, { value = value.copy(model = it) }, hint = "仅用于渠道不提供模型列表的情况；须与渠道的模型 ID 完全一致，含连字符。")
             Note("保存后激活此渠道。密钥经 Android Keystore 加密，不参与备份。")
         }
     }
