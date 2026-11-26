@@ -16,7 +16,10 @@ fun newId() = UUID.randomUUID().toString()
     val creatorNotes: String = "", val creator: String = "", val characterVersion: String = "",
     val tags: List<String> = emptyList(), val alternateGreetings: List<String> = emptyList(),
     val book: JsonObject = JsonObject(emptyMap()), val regexScripts: List<JsonObject> = emptyList(), val cardData: JsonObject = JsonObject(emptyMap()),
+    val tavernHelperScripts: List<JsonObject> = emptyList(),
     val avatarPng: String = "",
+    /** Curated roster for chat-mode-first characters; stored in CCv3 extensions when exported. */
+    val chatCharacter: Boolean = false,
 )
 @Serializable data class Persona(val id: String = newId(), val name: String = "我", val description: String = "", val avatarPng: String = "")
 @Serializable data class PromptEntry(
@@ -33,6 +36,8 @@ fun newId() = UUID.randomUUID().toString()
     val id: String = newId(), val characterId: String, val title: String,
     val personaId: String = "self", val presetId: String = "rong-rhea-v8",
     val options: Map<String, Map<String, Boolean>> = emptyMap(),
+    /** Latest MVU `stat_data` written by a card panel or merged from AI replies. */
+    val variables: JsonObject = JsonObject(emptyMap()),
     val messages: List<Message> = emptyList(), val draft: String = "",
     val updated: Long = System.currentTimeMillis(), val pinned: Boolean = false,
     val lastOpened: Long = 0,
@@ -69,7 +74,9 @@ fun newId() = UUID.randomUUID().toString()
     val characterSort: String = "manual",
     val characterTags: List<String> = emptyList(),
     val activePersonaId: String = "self",
+    val defaultPresetId: String = "",
     val bundledPresetVersion: Int = 0,
+    val bundledCardsVersion: Int = 0,
     val bundledMioAvatarVersion: Int = 0,
     val bundledMioCardVersion: Int = 0,
 )
@@ -77,6 +84,7 @@ fun newId() = UUID.randomUUID().toString()
     val baseUrl: String = "https://api.deepseek.com", val model: String = "", val models: List<String> = emptyList(),
     val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 2048, val contextChars: Int = 32000, val reasoningEnabled: Boolean = false)
 @Serializable data class Settings(
+    val pluginStates: Map<String, Boolean> = emptyMap(),
     val baseUrl: String = "https://api.deepseek.com", val model: String = "",
     val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 2048,
     val contextChars: Int = 32000, val fontSize: Float = 18f, val lineHeight: Float = 1.85f,
@@ -87,6 +95,8 @@ fun newId() = UUID.randomUUID().toString()
     val readingProfiles: List<ReadingProfile> = emptyList(), val activeReadingProfileId: String = "default",
     val readingBackgrounds: List<ReadingBackground> = emptyList(),
     val readingFonts: List<ReadingFont> = emptyList(),
+    val chatBackgrounds: List<ReadingBackground> = emptyList(),
+    val chatProfiles: List<ChatProfile> = emptyList(), val activeChatProfileId: String = "default",
     val homeHero: HomeHeroPreferences = HomeHeroPreferences(),
     val embeddingSendDimensions: Boolean = true, val memoryChunkChars: Int = 2200,
     val memoryRetrievalTimeoutMs: Long = 650, val memoryTokenBudget: Int = 4000, val memoryAutoOrganize: Boolean = true,

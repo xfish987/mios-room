@@ -130,9 +130,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         item { Text("用户角色", fontSize = 14.sp, color = Muted) }
         items(data.personas) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(personaId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.personaId == p.id, onClick = { vm.updateStory(story.id) { it.copy(personaId = p.id) } }); Text(p.name) } }
         item { Text("提示词预设", fontSize = 14.sp, color = Muted) }
-        val presetChoices = if (story.mode == "chat") data.presets.filter { it.id == CHAT_PRESET_ID } else data.presets
-        if (story.mode == "chat") item { Note("聊天模式固定使用聊天预设；其他预设只在阅读模式选择。") }
-        items(presetChoices) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id) } }); Text(p.name, modifier = Modifier.weight(1f)) } }
+        val presetChoices = data.presets
+        item { Note("聊天与阅读均可选择任意预设，仅影响当前会话。小猫之神的聊天格式在聊天中开启、阅读中关闭，其他预设保留自己的选项。") }
+        items(presetChoices) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(presetId = p.id).withPresetMode() } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.updateStory(story.id) { it.copy(presetId = p.id).withPresetMode() } }); Text(p.name, modifier = Modifier.weight(1f)) } }
         item { Row(verticalAlignment = Alignment.CenterVertically) { Text("置顶故事", modifier = Modifier.weight(1f)); Switch(checked = story.pinned, onCheckedChange = { value -> vm.updateStory(story.id) { it.copy(pinned = value) } }) } }
         item { HorizontalDivider(); Spacer(Modifier.height(16.dp)); Text("故事记忆", fontFamily = RoomSerif, fontSize = 23.sp); Note("${memories.size} 条手动 · $summaryCount 条总结 · $factCount 条事实。开启会话记忆与自动整理请在「记忆管理」中操作；来源被编辑后旧记忆会失效。") }
         item { OutlinedButton(onClick = { editingMemory = Memory(storyId = story.id, content = "") }, modifier = Modifier.fillMaxWidth()) { Text("新增记忆") } }

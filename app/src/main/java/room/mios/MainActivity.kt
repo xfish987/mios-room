@@ -143,11 +143,19 @@ class MainActivity : ComponentActivity() {
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
+                route == "chatAppearance" -> ChatAppearanceScreen(settings, vm) { route = "" }
+                route == "plugins" -> PluginManagerScreen(settings, vm) { route = "" }
                 route == "ai" -> ChannelSettings(settings, vm) { route = "" }
                 route == "parameters" || route == "memory" || route == "reading" -> SettingsEditor(route, settings, vm) { route = "" }
                 route == "presets" -> Page("预设", "让每段故事，有自己的语气", { route = "" }, actions = { IconButton(onClick = { presetImport.launch(arrayOf("application/json", "text/*")) }) { Glyph("upload", "导入预设") }; IconButton(onClick = { preset = Preset(entries = defaultPreset().entries) }) { Glyph("plus", "新增预设") } }) {
                     item { Note("使用 SillyTavern prompts / prompt_order 编排；预设独立管理正则。网页扩展保留但不执行。") }
-                    items(data.presets, key = { it.id }) { p -> MenuRow("book", p.name, "${p.entries.size} 个条目 · ${p.entries.count { PromptEngine.isOption(it) }} 个选项") { preset = p } }
+                    item { Note("默认预设用于新会话；已有会话可在「切换预设」中单独选择。") }
+                    items(data.presets, key = { it.id }) { p ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { MenuRow("book", p.name, "${if (data.defaultPresetId == p.id) "默认 · " else ""}${p.entries.size} 个条目 · ${p.entries.count { PromptEngine.isOption(it) }} 个选项") { preset = p } }
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.updateData { it.copy(defaultPresetId = p.id) } }) { Text(if (data.defaultPresetId == p.id) "默认" else "设为默认") }
+                        }
+                    }
                 }
                 route == "personas" -> Page("用户角色", "这一次，你是谁？", { route = "" }, actions = { IconButton(onClick = { persona = Persona() }) { Glyph("plus", "新增用户角色") } }) {
                     items(data.personas, key = { it.id }) { p ->
@@ -159,7 +167,7 @@ class MainActivity : ComponentActivity() {
                 story != null -> key(story.id) { ChatScreen(story, data, settings, vm, onBack = { storyId = null }, onSettings = { route = "story" }, onOpenStory = { id -> vm.openStory(id) { storyId = it } }) }
                 tab == 0 -> HomeScreen(data, settings.homeHero, vm::saveHomeHero, onOpen = { id -> vm.openStory(id) { storyId = it } }, onNew = { tab = 1 }, onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
                 tab == 1 && avatarLibrary -> AvatarLibraryScreen(data, bundledCovers, onBack = { avatarLibrary = false }, onImport = { coverImport.launch(arrayOf("image/*")) }, onChoose = { image -> coverTarget?.let { target -> vm.saveCharacter(target.copy(avatarPng = image)) }; coverTarget = null; avatarLibrary = false }, onDelete = { image -> vm.updateData { it.copy(avatarLibrary = it.avatarLibrary - image, characters = it.characters.map { c -> if (c.avatarPng == image) c.copy(avatarPng = "") else c }) } })
-                tab == 1 -> ContactsScreen(data, bundledCovers, onImport = { cardImport.launch(arrayOf("application/json", "image/png", "application/octet-stream")) }, onEdit = { character = it }, onChat = { c -> val existing = data.latestStory(c.id); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c) { id -> storyId = id } }, onAvatarLibrary = { coverTarget = null; avatarLibrary = true }, onChooseCover = { c -> coverTarget = c; avatarLibrary = true }, onReorder = { order -> vm.updateData { it.copy(characterOrder = order) } }, onUpdate = { change -> vm.updateData(change) }, onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
+                tab == 1 -> ContactsScreen(data, bundledCovers, onImport = { cardImport.launch(arrayOf("application/json", "image/png", "application/octet-stream")) }, onEdit = { character = it }, onChat = { c -> val existing = data.latestStory(c.id); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c) { id -> storyId = id } }, onOpenChat = { c -> val existing = latestSession(data.stories, c.id, chat = true); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c, mode = "chat") { id -> storyId = id } }, onAvatarLibrary = { coverTarget = null; avatarLibrary = true }, onChooseCover = { c -> coverTarget = c; avatarLibrary = true }, onReorder = { order -> vm.updateData { it.copy(characterOrder = order) } }, onUpdate = { change -> vm.updateData(change) }, onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
                 else -> SettingsHome(onOpen = { route = it }, onExport = { export.launch("mios-room-backup.zip") }, onImport = { import.launch(arrayOf("application/json", "application/zip", "application/octet-stream")) })
             }
         }
@@ -304,15 +312,25 @@ class MainActivity : ComponentActivity() {
     if (chatPicker) ModalBottomSheet(onDismissRequest = { chatPicker = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text("和谁聊天", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 4.dp))
-            Note("聊天模式用气泡展示，回复会被拆成 1–3 条日常消息；随时可在右上角菜单切回阅读模式。")
-            data.characters.forEach { c -> MenuRow("chat", c.name, c.personality.ifBlank { "开始一段聊天" }) { chatPicker = false; onStartChat(c) } }
+            Note("「聊天角色」是专门为聊天模式准备的角色。聊天会话会自动使用 Meowssiah 预设并开启聊天格式。")
+            val chatCards = data.characters.filter { it.chatCharacter }
+            val otherCards = data.characters.filterNot { it.chatCharacter }
+            if (chatCards.isNotEmpty()) {
+                Text("聊天角色", color = Mauve, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                chatCards.forEach { c -> MenuRow("chat", c.name, c.personality.ifBlank { "开始一段聊天" }) { chatPicker = false; onStartChat(c) } }
+            }
+            if (otherCards.isNotEmpty()) {
+                if (chatCards.isNotEmpty()) Text("其他角色", color = Mauve, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                otherCards.forEach { c -> MenuRow("chat", c.name, c.personality.ifBlank { "开始一段聊天" }) { chatPicker = false; onStartChat(c) } }
+            }
         }
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ContactsScreen(data: AppData, bundledCovers: List<String>, onImport: () -> Unit, onEdit: (Character) -> Unit, onChat: (Character) -> Unit, onAvatarLibrary: () -> Unit, onChooseCover: (Character) -> Unit, onReorder: (List<String>) -> Unit, onUpdate: ((AppData) -> AppData) -> Unit, onStartChat: (Character) -> Unit = {}) {
+@Composable fun ContactsScreen(data: AppData, bundledCovers: List<String>, onImport: () -> Unit, onEdit: (Character) -> Unit, onChat: (Character) -> Unit, onOpenChat: (Character) -> Unit, onAvatarLibrary: () -> Unit, onChooseCover: (Character) -> Unit, onReorder: (List<String>) -> Unit, onUpdate: ((AppData) -> AppData) -> Unit, onStartChat: (Character) -> Unit = {}) {
     var filter by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
+    var roster by rememberSaveable { mutableStateOf("all") }
     var toolsMenu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var menuFor by remember { mutableStateOf<Character?>(null) }; var touch by remember { mutableStateOf(Offset.Zero) }; val density = androidx.compose.ui.platform.LocalDensity.current
@@ -322,21 +340,36 @@ class MainActivity : ComponentActivity() {
     var batchMenu by remember { mutableStateOf(false) }
     var sortMode by remember(data.characterSort) { mutableStateOf(data.characterSort) }
     val haptics = LocalHapticFeedback.current
-    val allTags = (data.characterTags + data.characters.flatMap { it.tags }).distinct().sorted()
+    val chatCharacters = data.characters.filter { it.chatCharacter }
+    val rosterCharacters = if (roster == "chat") chatCharacters else data.characters
+    val allTags = (data.characterTags + rosterCharacters.flatMap { it.tags }).distinct().sorted()
     val ordered = when (sortMode) {
-        "name" -> data.characters.sortedBy { it.name.lowercase() }
-        "manual" -> data.characters.sortedBy { data.characterOrder.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
-        else -> data.characters.reversed()
+        "name" -> rosterCharacters.sortedBy { it.name.lowercase() }
+        "manual" -> rosterCharacters.sortedBy { data.characterOrder.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+        else -> rosterCharacters.reversed()
     }.filter { (filter.isBlank() || filter in it.tags) && (query.isBlank() || listOf(it.name, it.description, it.personality, it.tags.joinToString(" ")).any { value -> value.contains(query.trim(), ignoreCase = true) }) }
     Column(Modifier.fillMaxSize()) {
         RoomLogo(Modifier.padding(start = 24.dp, top = 12.dp, bottom = 12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("角色", fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 34.sp, color = Ink)
-                Text("${data.characters.size} 位伙伴，${data.stories.count { it.mode != "chat" }} 段故事 · ${data.stories.count { it.mode == "chat" }} 段聊天", color = Muted, fontSize = 13.sp)
+                Text(if (roster == "chat") "聊天角色" else "角色", fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 34.sp, color = Ink)
+                Text(
+                    if (roster == "chat") "${chatCharacters.size} 位聊天角色 · ${data.stories.count { it.mode == "chat" }} 段聊天"
+                    else "${data.characters.size} 位伙伴，${data.stories.count { it.mode != "chat" }} 段故事 · ${data.stories.count { it.mode == "chat" }} 段聊天",
+                    color = Muted, fontSize = 13.sp
+                )
             }
-            OutlinedButton(onClick = { onEdit(Character()) }, shape = CircleShape, border = BorderStroke(1.dp, Color.White.copy(alpha = .9f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x70E6C9F3), contentColor = Ink), modifier = Modifier.heightIn(min = 48.dp)) {
+            OutlinedButton(onClick = { onEdit(Character(chatCharacter = roster == "chat")) }, shape = CircleShape, border = BorderStroke(1.dp, Color.White.copy(alpha = .9f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x70E6C9F3), contentColor = Ink), modifier = Modifier.heightIn(min = 48.dp)) {
                 Glyph("plus"); Spacer(Modifier.width(8.dp)); Text("新建", fontSize = 16.sp)
+            }
+        }
+        Surface(shape = RoundedCornerShape(18.dp), color = Color(0x66FFFFFF), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("all" to "角色 ${data.characters.size}", "chat" to "聊天角色 ${chatCharacters.size}").forEach { (key, label) ->
+                    Surface(shape = RoundedCornerShape(14.dp), color = if (roster == key) Color(0xFFEADCF3) else Color.Transparent, modifier = Modifier.weight(1f).clickable { if (roster != key) { roster = key; filter = ""; selected = emptySet() } }) {
+                        Text(label, color = if (roster == key) Color(0xFF5C4670) else Muted, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
             }
         }
         OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
@@ -347,7 +380,7 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                (listOf("" to "全部 ${data.characters.size}", "收藏" to "收藏") + allTags.filterNot { it == "收藏" }.map { it to it }).forEach { (tag, label) ->
+                (listOf("" to "全部 ${rosterCharacters.size}", "收藏" to "收藏") + allTags.filterNot { it == "收藏" }.map { it to it }).forEach { (tag, label) ->
                     FilterChip(selected = filter == tag, onClick = { filter = tag }, label = { Text(label, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp)) }, shape = CircleShape,
                         colors = FilterChipDefaults.filterChipColors(containerColor = Color.Transparent, labelColor = Ink, selectedContainerColor = Color(0x85E3C7F1), selectedLabelColor = Ink),
                         border = FilterChipDefaults.filterChipBorder(enabled = true, selected = filter == tag, borderColor = Color.Transparent, selectedBorderColor = Color.White.copy(alpha = .9f)), modifier = Modifier.heightIn(min = 48.dp))
@@ -381,24 +414,27 @@ class MainActivity : ComponentActivity() {
         LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             gridItems(ordered, key = { it.id }) { c ->
                 val image = c.avatarPng
+                val books = data.stories.count { it.characterId == c.id && it.mode != "chat" }
+                val chats = data.stories.count { it.characterId == c.id && it.mode == "chat" }
                 val interaction = remember(c.id) { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
                 val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) .975f else 1f, label = "card-scale")
 
                 Box {
-                Surface(onClick = { if (selected.isNotEmpty()) selected = if (c.id in selected) selected - c.id else selected + c.id else onChat(c) },  interactionSource = interaction, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.shadow(if (pressed) 2.dp else 6.dp, RoundedCornerShape(20.dp), ambientColor = Color(0xFFD5B4D8), spotColor = Color(0xFFCFA5D2)).fillMaxWidth().aspectRatio(.55f).graphicsLayer { scaleX = scale; scaleY = scale }) {
-                    Box(Modifier.fillMaxSize().pointerInput(c.id) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); event.changes.firstOrNull()?.let { if (it.pressed) touch = it.position } } } }.combinedClickable(interactionSource = interaction, indication = null, onClick = { if (selected.isNotEmpty()) selected = if (c.id in selected) selected - c.id else selected + c.id else onChat(c) }, onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menuFor = c })) {
+                Surface(onClick = { if (selected.isNotEmpty()) selected = if (c.id in selected) selected - c.id else selected + c.id else if (c.chatCharacter) onOpenChat(c) else onChat(c) },  interactionSource = interaction, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.shadow(if (pressed) 2.dp else 6.dp, RoundedCornerShape(20.dp), ambientColor = Color(0xFFD5B4D8), spotColor = Color(0xFFCFA5D2)).fillMaxWidth().aspectRatio(.55f).graphicsLayer { scaleX = scale; scaleY = scale }) {
+                    Box(Modifier.fillMaxSize().pointerInput(c.id) { awaitPointerEventScope { while (true) { val event = awaitPointerEvent(); event.changes.firstOrNull()?.let { if (it.pressed) touch = it.position } } } }.combinedClickable(interactionSource = interaction, indication = null, onClick = { if (selected.isNotEmpty()) selected = if (c.id in selected) selected - c.id else selected + c.id else if (c.chatCharacter) onOpenChat(c) else onChat(c) }, onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menuFor = c })) {
                         if (image.isNotBlank()) {
                             val bmp = remember(image) { runCatching { val bytes = java.util.Base64.getDecoder().decode(image); android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
                             bmp?.let { androidx.compose.foundation.Image(it, c.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         } else Box(Modifier.fillMaxSize().background(listOf(Lilac, Sage, Blush)[c.tint.mod(3)]), contentAlignment = Alignment.Center) { Text(c.initials.ifBlank { c.name.take(1) }, fontFamily = RoomSerif, fontSize = 52.sp, color = Mauve) }
                         IconButton(onClick = { onUpdate { d -> d.copy(characters = d.characters.map { if (it.id == c.id) it.copy(tags = if ("收藏" in it.tags) it.tags - "收藏" else it.tags + "收藏") else it }) } }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color(0x70FFF9FF), CircleShape)) { Glyph(if ("收藏" in c.tags) "bookmarkFilled" else "bookmark", if ("收藏" in c.tags) "取消收藏 ${c.name}" else "收藏 ${c.name}") }
+                        if (c.chatCharacter) Surface(shape = CircleShape, color = Color(0xE8EADCF3), modifier = Modifier.align(Alignment.TopStart).padding(10.dp)) { Text("聊天角色", color = Color(0xFF5C4670), fontSize = 10.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)) }
                         Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = Color(0xDEFFF9FF), shape = RoundedCornerShape(18.dp), border = BorderStroke(.7.dp, Color.White.copy(alpha = .85f))) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(c.name, color = Ink, fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 23.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(c.description.ifBlank { c.personality.ifBlank { "留一段介绍给初次相遇" } }, color = Ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 HorizontalDivider(color = Mauve.copy(alpha = .12f), modifier = Modifier.padding(vertical = 2.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Glyph("book", modifier = Modifier.size(14.dp), tint = Mauve.copy(alpha = .7f)); Text("${data.stories.count { it.characterId == c.id }} 段故事", fontSize = 11.sp, color = Mauve) }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Glyph("book", modifier = Modifier.size(14.dp), tint = Mauve.copy(alpha = .7f)); Text("$books 故事 · $chats 聊天", fontSize = 11.sp, color = Mauve) }
                             }
                         }
                     }
@@ -419,7 +455,7 @@ class MainActivity : ComponentActivity() {
                             IconButton(onClick = { menuFor = null; onStartChat(c) }) { Glyph("chat", "开始聊天") }
                             IconButton(onClick = { menuFor = null; onEdit(c) }) { Glyph("edit", "编辑角色") }
                             IconButton(onClick = { menuFor = null; onChooseCover(c) }) { Glyph("image", "更换封面") }
-                            IconButton(onClick = { sortMode = "manual"; onUpdate { it.copy(characterSort = "manual", characterOrder = listOf(c.id) + ordered.map { it.id }.filterNot { it == c.id }) }; menuFor = null }) { Glyph("up", "移到最前") }
+                            IconButton(onClick = { sortMode = "manual"; val allIds = data.characters.map { it.id }; onUpdate { it.copy(characterSort = "manual", characterOrder = listOf(c.id) + allIds.filterNot { id -> id == c.id }) }; menuFor = null }) { Glyph("up", "移到最前") }
                             IconButton(onClick = { selected = setOf(c.id); manageTags = true; menuFor = null }) { Glyph("sliders", "管理标签") }
                         }
                     }
@@ -428,17 +464,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item(key = "new-character") {
-                Surface(onClick = { onEdit(Character()) }, modifier = Modifier.fillMaxWidth().aspectRatio(.55f).then(Modifier.drawBehind { drawRoundRect(color = Color(0x99B293CA), cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx())))) }), color = Color(0x30FFFAFF), shape = RoundedCornerShape(20.dp)) {
+                Surface(onClick = { onEdit(Character(chatCharacter = roster == "chat")) }, modifier = Modifier.fillMaxWidth().aspectRatio(.55f).then(Modifier.drawBehind { drawRoundRect(color = Color(0x99B293CA), cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx())))) }), color = Color(0x30FFFAFF), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         Glyph("plus", modifier = Modifier.size(40.dp), tint = Color(0xFFB293CA))
                         Spacer(Modifier.height(20.dp))
-                        Text("新的伙伴", color = Ink, fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 20.sp)
-                        Text("为房间添一段相遇", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                        Text(if (roster == "chat") "新的聊天角色" else "新的伙伴", color = Ink, fontFamily = RoomSerif, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 20.sp)
+                        Text(if (roster == "chat") "专门用来发消息" else "为房间添一段相遇", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
             }
             item(key = "footer", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                Text(if (ordered.isEmpty() && data.characters.isNotEmpty()) "没有找到符合条件的伙伴" else "每一张角色卡，都是一个故事的入口。", color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(
+                    when {
+                        ordered.isNotEmpty() -> "每一张角色卡，都是一个故事的入口。"
+                        roster == "chat" -> "还没有聊天角色。新建时打开「聊天专用角色」，或在角色档案里勾选。"
+                        data.characters.isNotEmpty() -> "没有找到符合条件的伙伴"
+                        else -> "每一张角色卡，都是一个故事的入口。"
+                    },
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
             }
         }
     }
@@ -485,7 +529,9 @@ class MainActivity : ComponentActivity() {
         item { MenuRow("book", "提示词预设", "条目编排与会话选项") { onOpen("presets") } }
         item { MenuRow("people", "用户角色", "在故事中使用的身份") { onOpen("personas") } }
         item { Text("我的房间", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+        item { MenuRow("sliders", "插件管理", "卡片脚本、变量与远程素材") { onOpen("plugins") } }
         item { MenuRow("moon", "阅读外观", "字号与行距") { onOpen("reading") } }
+        item { MenuRow("chat", "聊天外观", "背景、气泡与聊天预设") { onOpen("chatAppearance") } }
         item { MenuRow("download", "导出本地备份", "角色、预设、聊天与记忆；不含密钥", onExport) }
         item { MenuRow("upload", "恢复备份", "从本机 JSON 文件恢复", onImport) }
         item { Text(version, color = Mauve.copy(alpha = .7f), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Light, letterSpacing = 1.sp, modifier = Modifier.padding(vertical = 16.dp)) }

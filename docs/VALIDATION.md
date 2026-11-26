@@ -1,5 +1,43 @@
 # 开发预览验收
 
+## 0.5.1 分页阅读：卡片脚本不再每页重跑（2026-11-26）
+
+- 现象（用户 12:14 反馈）：阅读页每翻一页都「重新加载并提示」；《魔法少女》正文页顶上有「MVU 变量框架需要酒馆助手版本不低于 3.4.17」与「v23.8.6 挂载完成，引擎全功率运转。」两条 toast，底部还有同文案的 Snackbar。正文页本身没有任何 HTML 面板。
+- 根因 1：阅读器一页一条消息、每页一个 WebView，`BookMessagePage` 给**每一页**都挂了卡片的 `tavern_helper` 模块脚本（该卡 4 个脚本 ≈260 KB，另含 jsDelivr 上的 MVU 运行时与 zod 工具），所以每次翻页都会重新 import、重新初始化引擎、重新弹提示并在正文页复挂悬浮 UI。
+- 根因 2：`getTavernHelperVersion()` 上报 `3.4.0`，MVU 运行时的 `checkMinimumVersion('3.4.17')` 每次都弹「版本不兼容」；该检查只 toast，不阻断，属于误报。
+- 根因 3（同轮发现的手势回归）：0.5.0 把触摸判定写成 `interactive = bridgeJson.isNotBlank()`，只要注入窄桥就吞掉横向手势，导致**所有故事的滑动翻页失效**（此前版本会做 `elementFromPoint` 命中测试）。
+- 修复：
+  - `PluginManifests.mountsCardScripts(...)`：卡片模块脚本只在**消息正文里带内联 `<script>` 的卡片页**挂载，且该页不在流式生成中；纯文字正文页（含最新一页）只保留窄桥与自己的内联内容。
+  - `ToastLedger` + `window.__MIO__.recentToasts`：同一故事 90 秒内已提示过的文案不再弹第二遍（页面内 toast 与原生 Snackbar 都静音）；`toastr` 重复文案直接返回。
+  - `getTavernHelperVersion()` 改报 `3.4.17`，消掉 MVU 版本门槛的误报；宿主仍是常用子集实现，缺的接口会明确报错。
+  - 翻页手势恢复为 DOM 命中测试（`input/textarea/select/button/a/[onclick]/[role=button]/[data-no-page-swipe]`、`touch-action:none`、`cursor:pointer` 才算交互区域）。
+- 单元测试 181 项通过（0 失败）：新增 `cardScriptsMountOnlyOnPagesThatCarryCardMarkup`、`toastLedgerQuietsRepeatsWithinAStoryOnly`，并断言 `TavernBridge.json` 带 `recentToasts`。`node scripts/test-tavern-bridge.cjs` 增加重复 toast 与版本号断言，通过。
+- 模拟器（emulator-5554，Android 36，覆盖安装 0.5.0 → 0.5.1）：
+  - 《魔法少女》01/03、02/03、03/03 来回滑动：翻页正常、三页都没有 toast/Snackbar、也没有 MVU 版本警告；03/03 首屏即正文（`output/qa/0.5.1/01-history-page-clean.png`、`02-latest-page-clean.png`、`03-page-one-clean.png`）。
+  - 《道渊》01/03 的卡片面板仍正常渲染（「使用需知与规则 / 世界书与助手说明」页签可切换）；该页仍会提示 Workshop 需要真实酒馆宿主，属既有边界（`04-card-panel-ok.png`）。
+  - 《道渊》03/03 正文页不再出现 Workshop 提示（`05-prose-page-clean.png`）。
+- 构建：`scripts/build-release.ps1 -LocalSigning` 通过（testDebugUnitTest 181 项 + assembleRelease + lintRelease；Lint 0 errors / 39 warnings），v2 签名校验通过，证书 SHA-256 与 0.3.1–0.5.0 一致：`82d7121a…142e`。
+- 交付包：`release/mios-room-0.5.1-release.apk`，91,342,862 字节，SHA-256 `84697c65c5f9b45e7e3d027f41bc34625015138f0dcdb42115dcfa1961a355d5`。
+- 安装：`adb install -r` 覆盖 0.5.0（同签名），数据与四段故事保留；`dumpsys` 为 versionName 0.5.1 / versionCode 25。
+- 未验证：实体手机；卡片级悬浮 GM 面板（无内联脚本的正文页不再挂载，设计上如此）；远程 CDN 不可达时的降级观感。
+
+## 0.4.12 小猫之神预设、聊天模式与聊天角色（2026-11-26）
+
+- 第二个内置预设「小猫之神 · Meowssiah 2.1.7」：保留原作者 SoliUmbra 的免费传播声明；原 `<<<|catgodml|…>>>` `menu` / `radio` 指令转成 App 的 `optionName` / `optionGroup` / `optionExclusive`，删除 SPreset 工具调用、`<think_nya>` 工具协议、远程扩展与外部上传；marker 改为 App 标准 id，`<options>` 改为 `<w2g>`。
+- 新增「聊天模式」选项（尾部 depth 0）：社交网络私信前提，逐行 `[月-日 时:分] 内容`、1–5 条、不写旁白；开启时文风 / 字数 / 视角 / 转述 / 内心 / 历史回顾 / 行动选项 / 场记卡 / 猫猫留言 / 古风在出站提示词中停用，取消勾选恢复预设原本状态。聊天格式指令固定为最后一条 system 指令。
+- 新增「古风写作模式（晋江古风·仙侠笔调）」，位于「历史回顾」之前，与主文风组互斥。
+- 聊天会话打开时自动选择 Meowssiah 并勾选「聊天模式」；阅读会话写入显式关闭覆盖，`chatMode()` 同时要求 `mode=chat`。取消勾选后聊天房间改为单气泡小说格式，不再丢弃 summary/options/comment 内容。
+- 旧「细语 · 聊天模式」预设删除；`bundledPresetVersion=19` 把旧聊天会话迁到 Meowssiah、补上聊天选项、把旧预设选项键清掉；绯墨书房仍为第一个内置预设。
+- 角色档案新增「聊天专用角色」；角色页新增「角色 / 聊天角色」切换，聊天名单内点卡片打开最近聊天或新建聊天；角色卡 CCv3 `extensions.mio_chat_character` 与本地备份往返保留标记。
+- 单元测试 143 项通过（0 失败）：覆盖预设 marker/选项分组/古风与聊天条目位置、聊天提示词过滤、聊天格式为最后指令、阅读模式忽略聊天条目、聊天关闭保留小说块、流式未闭合块、独立思考块、时间戳独占一行、预设导出导入往返、legacy 预设迁移、聊天角色标记往返。
+- 真实 DeepSeek `deepseek-v4-pro` 聊天抽测：第一轮回复为 `[11-26 02:31]` + 「还在，二楼理书。你过来吧，门没锁。」；发现模型把时间戳单独放一行时气泡里残留时间戳，已改为解析前合并「独占一行的时间戳 + 下一行正文」，并补单测。复测气泡显示 `Mio · 02:31`，正文拆成「还在，二楼理书。」「你过来吧，门没锁。」两条，无时间戳残留（`output/qa/chat-from-roster.png`）。
+- 覆盖升级 0.4.11 → 0.4.12：首页 1 段相遇 / 1 段对话保留；聊天会话自动变为 Meowssiah 且「聊天模式」开关为开；预设列表为绯墨书房 + Meowssiah，无「细语 · 聊天模式」。
+- 聊天角色名单：角色档案勾选「聊天专用角色」并保存后，联系人页出现「角色 1 / 聊天角色 1」切换；聊天名单显示徽标与「1 位聊天角色 · 1 段聊天」，点卡片直接打开已有聊天（`output/qa/roster-chat.png`、`output/qa/chat-from-roster.png`）。
+- 取消「聊天模式」：标题变为「小说格式 · deepseek-v4-pro」，同一条回复改为单气泡保留全文（`output/qa/chat-off.png`）；重新进入聊天后标题恢复「聊天模式」，开关自动回到开。
+- 构建：`assembleRelease` 通过；Lint 0 errors / 38 warnings（新增 Compose clickable 的可访问性提示）；v2 签名校验通过，证书 SHA-256 与 0.3.1–0.4.11 一致。
+- 交付包：`release/mios-room-0.4.12-release.apk`，88,208,430 字节，SHA-256 `90e6532529beac495a9507ceec1bf3dd8921478d86f54572268acdb25e8b4827`。
+- 未验证：实体手机；Meowssiah 全部选项的真实模型组合；长会话性能；备份恢复演练。
+
 ## 0.4.10 空回复恢复与消息菜单（2026-11-18）
 
 - 新增 `ChatMessageActions` 纯函数：只有最后一条用户消息或最后一条消息允许重新生成，空消息列表/无用户消息返回 false。
@@ -116,7 +154,7 @@
 - 设备交互：首页「最近聊天 · 1 段对话」卡片与 ＋ 选择角色（`output/qa/0.4.0/23-home-chat-section.png`、`28-home-scrolled.png`）；聊天房间头部、时间分隔、气泡、模型标签与输入栏（`25-chat-bubbles.png`）；会话右上角菜单含「切换到阅读模式」（`30-menu-with-switch.png`）；切换后按阅读模式渲染且 `<msg>` 标签不显示（`31-book-mode.png`）。
 - 真实 DeepSeek 抽测：聊天会话发送消息后，回复为单条 `<msg>…</msg>`（49 字，无 `<status>` 状态标签），数据库原始文本与气泡渲染一致；切回阅读模式由预设展示正则去掉标签。本轮模型选择只发 1 条，2–3 条连发与逐条动画尚未在真实模型上观察到。
 - 交付包：`release/mios-room-0.4.0-release.apk`，88,116,863 字节，SHA-256 `6ef270805414d3f6f520aaa31dbbb583301c2ba1a306b86084c67cf1a1cf37d4`，证书与 0.3.x 一致。
-- 发布：已推送 main 并创建 tag 0.4.0 与 GitHub Release：https://github.com/xfish987/mios-room/releases/tag/v0.4.0
+- 发布：已推送 main 并创建 tag v0.4.0 与 GitHub Release：https://github.com/xfish987/mios-room/releases/tag/v0.4.0
 - 未验证：多气泡（2–3 条）真实模型行为与逐条出现动画的观感；聊天模式下的长会话性能；实体手机；备份导出/恢复演练；Embedding / 记忆摘要真实调用。
 
 ## 0.3.5 绯墨书房：小说模式与时间地点开关（2026-11-17）
@@ -243,6 +281,30 @@
 - 安装包整理到 `release/mios-room-0.1.0-preview.apk`（13,938,908 字节），SHA-256：`7266f02a38ad3ac41626579038554261bf9960bb25d084c224996b2ec563a475`；同目录附 `SHA256SUMS.txt`。
 - 运行产物与本机启动脚本不纳入应用源码提交。
 
+
+## 2026-11-26 0.5.0 内置插件与远程素材
+
+- 单元测试（179 项，含插件注册、Settings 默认值、远程 CSP、角色卡 `tavern_helper` 导入导出、模块脚本注入）全部通过；`node scripts/test-tavern-bridge.cjs` 的管线/变量/条件/本地编辑/插件门控检查通过；release + lint 构建通过。
+- 模拟器设置 → 插件管理可见四个开关（Tavern Helper 兼容宿主 / MVU 变量引擎 / STscript 解释器 / 远程素材与模块），默认开启，重启后保留。
+- 开启远程素材后，消息页实际发起并完成 jsDelivr、Dynamsoft、Vue、jQuery、Zod、js-yaml、道渊 Workshop 等外部请求；CSP 与 WebView 网络拦截已放行 HTTPS，Google Fonts 不再被拒。
+- `《道渊》v5.5.7` 的 `tavern_helper` 模块实际执行：日志出现「变量结构注册成功」，Zod 4 schema 注册成功；早期 `Vue is not defined`、`$ is not defined`、`z is not defined` 已通过内置 Vue/jQuery/Zod 依赖解决。
+- 已知未完成：`道渊 Workshop` 仍提示 “SillyTavern slash-command API is unavailable / Accessible SillyTavern parent window was not found”，因为它要求真实 SillyTavern 父窗口/扩展宿主；`《道渊》` 全屏过场启动页在阅读页中高度被裁切，只显示上半部分；`道渊小手机` 的外链运行时 CDN 加载失败。以上不影响主故事页、普通 HTML 面板、创建表单和本地 MVU/STscript。
+- 远程图片/字体是否显示取决于外部站点可达性；不可达时 `<img>` 会隐藏，避免破图。
+- 本轮仍使用用户提供的 DeepSeek 测试 key 做真实聊天；密钥未写入代码、日志或备份。
+
+
+
+## 2026-11-26 0.4.13 预设切换、初始卡库与卡片宿主
+
+- 171 项 JVM 单元测试通过（含新增 SSE `error: null` / 自动重试 / 错误提示、MVU JSON Patch、EJS 世界书模板、卡片渲染、预设选择与默认预设、初始卡库标签测试）。
+- 模拟器（emulator-5554，Android 36）覆盖安装 0.4.13 release 签名包：首次启动自动出现 3 位角色，`魔法少女是不会败北恶堕的吧！` 与 `《道渊》v5.5.7` 带「男性向」标签和封面。
+- `《道渊》v5.5.7` 首屏 HTML 面板正常显示自带深色配色、制表符按钮与 Font Awesome 图标；面板内切换「世界书与助手说明」标签成功，证明本地脚本与点击可用。
+- 点击面板内「点击这里 开始您的仙途」触发内置 `triggerSlash('/send 开启仙途')`，实际调用 DeepSeek `deepseek-chat` 并收到正文；回复页的 `<story_scene>` 被预设正则渲染为场景卡，分页 03/03 正常。
+- 聊天模式真实发送「hello」成功收到两条气泡回复，未再出现「模型返回错误，已保留接收内容」。
+- 聊天页右上角 →「切换预设」→ 选择 RONG 后返回聊天，标题从「聊天模式」变为「小说格式」；设置 → 提示词预设可设置默认预设。
+- `魔法少女` 卡片切换到备选开场白后显示完整创建表单，页内滚动、输入框与按钮渲染正常；表单完整提交尚未在模拟器点击验收（本地桥已提供隐藏 `#send_textarea` / `#send_but`）。
+- 已知边界：卡片依赖的远程图片/Google Fonts 仍被拦截（图标已本地打包）；完整 STscript、远程 Tavern Helper `import`、未实现的世界书扩展字段不在本轮范围。
+- 本轮使用用户提供的 DeepSeek 测试 key 做真实聊天与连接测试；密钥未写入代码、日志或备份。
 
 ## 2026-11-04 视觉更新
 

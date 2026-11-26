@@ -8,7 +8,7 @@ plugins {
 android {
     namespace = "room.mios"
     compileSdk = 36
-    defaultConfig { applicationId = "room.mios.app"; minSdk = 26; targetSdk = 36; versionCode = 20; versionName = "0.4.10"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "room.mios.app"; minSdk = 26; targetSdk = 36; versionCode = 25; versionName = "0.5.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     val releaseSigning = listOf("MIOS_RELEASE_STORE_FILE", "MIOS_RELEASE_STORE_PASSWORD", "MIOS_RELEASE_KEY_ALIAS", "MIOS_RELEASE_KEY_PASSWORD").associateWith { System.getenv(it) }
     val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
     if (releaseRequested) {
@@ -52,17 +52,5 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    implementation("org.mozilla:rhino:1.9.2")
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

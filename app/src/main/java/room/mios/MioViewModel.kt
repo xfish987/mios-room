@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
 
 class MioViewModel(application: Application) : AndroidViewModel(application) {
     private val store = LocalStore(application)
@@ -71,12 +72,21 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         var count = data.value.stories.count { it.characterId == character.id && it.mode == mode } + 1
         val baseTitle = if (isChat) "与 ${character.name} 的聊天" else "与 ${character.name} 的故事"
         while (data.value.stories.any { it.characterId == character.id && it.title == "$baseTitle · $count" }) count++
-        val bookPresetId = template?.presetId ?: data.value.presets.first().id
-        val presetId = if (isChat) data.value.presets.firstOrNull { it.id == CHAT_PRESET_ID }?.id ?: bookPresetId else bookPresetId
-        val story = Story(characterId = character.id, title = "$baseTitle · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = presetId, options = template?.options ?: emptyMap(), bookPresetId = if (isChat) bookPresetId else "", memoryEnabled = template?.memoryEnabled, messages = if (isChat || character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis(), mode = mode, created = System.currentTimeMillis())
+        val bookPresetId = data.value.bookStoryPresetId(template)
+        val presetId = data.value.newStoryPresetId(mode, template)
+        val options = template?.options ?: emptyMap()
+        val story = Story(characterId = character.id, title = "$baseTitle · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = presetId, options = options, bookPresetId = if (isChat) bookPresetId else "", memoryEnabled = template?.memoryEnabled, messages = if (isChat || character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis(), mode = mode, created = System.currentTimeMillis()).withPresetMode()
         store.update { it.copy(stories = it.stories + story) }; open(story.id)
     }
-    fun updateStory(id: String, block: (Story) -> Story) = action { store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) block(it) else it }) } }
+    /** Preserve explicit choices; repair legacy/missing chat presets and synchronize Meowssiah format. */
+    fun syncStoryMode(id: String) = action {
+        store.update { data ->
+            val story = data.stories.firstOrNull { it.id == id } ?: return@update data
+            val next = data.syncedStoryMode(story)
+            if (next == story) data else data.copy(stories = data.stories.map { if (it.id == id) next else it })
+        }
+    }
+    fun updateStory(id: String, onUpdated: () -> Unit = {}, block: (Story) -> Story) = action { store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) block(it) else it }) }; onUpdated() }
     fun deleteStory(id: String, done: () -> Unit = {}) = action { require(runningStory.value != id) { "请先停止生成" }; store.update { it.copy(stories = it.stories.filterNot { s -> s.id == id }, memories = it.memories.filterNot { m -> m.storyId == id }, memorySegments = it.memorySegments.filterNot { m -> m.storyId == id }, memoryRuns = it.memoryRuns.filterNot { m -> m.storyId == id }) }; done() }
     fun saveSettings(value: Settings, chatKey: String?, embeddingKey: String?) = action {
         require(value.baseUrl.startsWith("https://") && value.embeddingUrl.startsWith("https://")) { "API 地址必须使用 HTTPS" }
@@ -95,9 +105,22 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         store.updateSettings { it.copy(homeHero = hero) }
         notice.value = "首页横幅已保存"
     }
+    fun saveChatProfile(profile: ChatProfile, activate: Boolean = true) = action {
+        store.updateSettings { it.withChatProfile(profile, activate) }
+        notice.value = if (activate) "聊天方案已保存并启用" else "聊天方案已保存"
+    }
+    fun addChatBackground(background: ReadingBackground) = action {
+        store.updateSettings { it.copy(chatBackgrounds = it.chatBackgrounds + background) }
+    }
+    fun activateChatProfile(id: String) = action { store.updateSettings { it.activateChatProfile(id) } }
+    fun deleteChatProfile(id: String) = action { store.updateSettings { it.withoutChatProfile(id) }; notice.value = "聊天方案已删除" }
     fun saveReadingProfile(profile: ReadingProfile, activate: Boolean = true) = action {
         store.updateSettings { it.withReadingProfile(profile, activate) }
         notice.value = if (activate) "阅读方案已保存并启用" else "阅读方案已保存"
+    }
+    fun savePluginState(id: String, enabled: Boolean) = action {
+        require(PluginManifests.builtIns.any { it.id == id }) { "未知插件" }
+        store.updateSettings { it.copy(pluginStates = it.pluginStates + (id to enabled)) }
     }
     fun activateReadingProfile(id: String) = action { store.updateSettings { it.activateReadingProfile(id) } }
     fun deleteReadingProfile(id: String) = action { store.updateSettings { it.withoutReadingProfile(id) }; notice.value = "阅读方案已删除" }
@@ -184,7 +207,17 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    private suspend fun persistReply(storyId: String, messageId: String, text: String, status: String) = store.update { data -> data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else s.copy(messages = s.messages.map { if (it.id == messageId) it.copy(text = text, status = status) else it }) }) }
+    private suspend fun persistReply(storyId: String, messageId: String, text: String, status: String) = store.update { data -> data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else {
+        val variables = if (status == "complete" && PluginManifests.enabled(settings.value, "mvu")) MvuVariables.merge(s.variables, text) else s.variables
+        s.copy(messages = s.messages.map { if (it.id == messageId) it.copy(text = text, status = status) else it }, variables = variables)
+    } }) }
+    /** A card panel edited its MVU state; keep it with the story so other pages can read it. */
+    fun saveBridgeVariables(storyId: String, raw: String) = action {
+        if (!PluginManifests.enabled(settings.value, "mvu")) return@action
+        require(raw.length <= 4_000_000) { "变量内容过大" }
+        val variables = runCatching { codec.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return@action
+        store.update { data -> data.copy(stories = data.stories.map { if (it.id == storyId) it.copy(variables = variables) else it }) }
+    }
     fun editMessage(storyId: String, message: Message, text: String?) = action {
         require(runningStory.value != storyId) { "请先停止生成" }
         store.update { data ->
@@ -299,6 +332,4 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     }
     override fun onCleared() { client.stop(); memoryRunner.close(); super.onCleared() }
 }
-
-
 

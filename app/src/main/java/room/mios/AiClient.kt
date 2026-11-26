@@ -43,34 +43,47 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         return request(endpoint, key, payload)
     }
     suspend fun chat(settings: Settings, key: String, messages: List<ChatTurn>, onText: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
-        val call = http.newCall(chatRequest(settings, key, messages))
-        current = call
-        try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) throw failure(response.code, "AI 请求失败")
-                if (response.header("Content-Type").orEmpty().contains("text/html")) throw webPageInsteadOfApi()
-                val source = response.body?.source() ?: error("API 返回空响应")
-                val text = StringBuilder(messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content.orEmpty())
-                if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val raw = line.removePrefix("data:").trim()
-                        if (raw == "[DONE]") break
-                        if (raw.isBlank()) continue
-                        val root = codec.parseToJsonElement(raw).jsonObject
-                        check(root["error"] == null) { "模型返回错误，已保留接收内容。" }
-                        val token = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: continue
-                        text.append(token); onText(text.toString())
+        var attempt = 0
+        while (true) {
+            val call = http.newCall(chatRequest(settings, key, messages))
+            current = call
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw failure(response.code, "AI 请求失败")
+                    if (response.header("Content-Type").orEmpty().contains("text/html")) throw webPageInsteadOfApi()
+                    val source = response.body?.source() ?: error("API 返回空响应")
+                    val prefix = messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content.orEmpty()
+                    val text = StringBuilder(prefix)
+                    if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
+                        while (!source.exhausted()) {
+                            val line = source.readUtf8Line() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val raw = line.removePrefix("data:").trim()
+                            if (raw == "[DONE]") break
+                            if (raw.isBlank()) continue
+                            val root = codec.parseToJsonElement(raw).jsonObject
+                            sseError(root)?.let { stream ->
+                                // A transient overload before any text can be retried once without duplicating content.
+                                if (stream.retryable && text.length == prefix.length && attempt == 0) throw RetryStream(stream)
+                                throw IllegalStateException(if (text.isNotBlank()) "${stream.reason}，已保留接收内容。" else "${stream.reason}，请重试或更换模型。")
+                            }
+                            val token = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: continue
+                            text.append(token); onText(text.toString())
+                        }
+                    } else {
+                        val root = codec.parseToJsonElement(source.readUtf8()).jsonObject
+                        sseError(root)?.let { stream -> throw IllegalStateException("${stream.reason}，请重试或更换模型。") }
+                        text.append(root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: error("无法识别 API 回复"))
+                        onText(text.toString())
                     }
-                } else {
-                    val root = codec.parseToJsonElement(source.readUtf8()).jsonObject
-                    text.append(root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: error("无法识别 API 回复"))
-                    onText(text.toString())
+                    check(text.isNotBlank()) { "模型没有返回正文，请检查模型或重试。" }
                 }
-                check(text.isNotBlank()) { "模型没有返回正文，请检查模型或重试。" }
-            }
-        } finally { if (current === call) current = null }
+                return@withContext
+            } catch (retry: RetryStream) {
+                attempt++
+                kotlinx.coroutines.delay(retry.error.retryAfterMs.coerceIn(300L, 5_000L))
+            } finally { if (current === call) current = null }
+        }
     }
     suspend fun embedding(settings: Settings, key: String, text: String, forQuery: Boolean = false): List<Float> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject { put("model", settings.embeddingModel); put("input", text); if (settings.embeddingSendDimensions) put("dimensions", settings.dimensions) }
@@ -113,6 +126,28 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
             val json = if (text.startsWith("```")) text.substringAfter('\n').substringBeforeLast("```").trim() else text
             codec.decodeFromString<MemorySummary>(json).also(LongMemory::validate)
         } } finally { if (current === call) current = null }
+    }
+    private data class StreamError(val reason: String, val retryable: Boolean, val retryAfterMs: Long)
+    private class RetryStream(val error: StreamError) : Exception(error.reason)
+    private fun sseError(root: JsonObject): StreamError? {
+        val error = root["error"] ?: return null
+        // Some OpenAI-compatible relays send "error": null on healthy chunks; only a real error stops the stream.
+        if (error is JsonNull) return null
+        val obj = error as? JsonObject
+        val detail = (obj?.str("code").orEmpty()).ifBlank { obj?.str("type").orEmpty() }.take(60)
+        val retryable = obj?.bool("retryable") ?: false
+        val retryAfter = ((obj?.get("retry_after_seconds") as? JsonPrimitive)?.longOrNull ?: 2L) * 1000L
+        val hint = when (detail.lowercase()) {
+            "insufficient_quota", "insufficient_balance", "quota_exceeded" -> "账户额度不足"
+            "rate_limit_exceeded", "rate_limit", "too_many_requests" -> "请求过于频繁，请稍后重试"
+            "context_length_exceeded", "invalid_request_error" -> "请求参数或上下文不被模型接受"
+            "model_not_found", "model_not_available" -> "模型不存在或不可用"
+            "content_filter" -> "内容被模型安全策略拦截"
+            "capacity_saturated", "server_error", "service_unavailable", "overloaded" -> "模型服务繁忙，请稍后重试"
+            else -> ""
+        }
+        val retry = retryable || detail.lowercase() in setOf("capacity_saturated", "server_error", "service_unavailable", "overloaded")
+        return StreamError(if (hint.isNotBlank()) "模型返回错误：$hint" else "模型返回错误，流式响应被中止", retry, retryAfter)
     }
     private fun failure(code: Int, action: String) = IllegalStateException("$action（HTTP $code）：${httpHint(code)}")
     private fun httpHint(code: Int) = when (code) {

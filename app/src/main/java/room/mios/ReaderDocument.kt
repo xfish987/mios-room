@@ -36,39 +36,52 @@ internal fun fenceKind(info: String, literal: String): FenceKind = when (info.tr
 internal fun shouldReloadPage(loadedOnce: Boolean, previousWasLive: Boolean, live: Boolean): Boolean =
     !loadedOnce || (previousWasLive && !live)
 
-/** Local document only: font resources are served by ReaderWebContent, network is never required. */
+/** Local typography and an opt-in HTTPS policy for card resources and ES modules. */
 object ReaderDocument {
     private val extensions: List<Extension> = listOf(TablesExtension.create(), StrikethroughExtension.create())
     private val parser = Parser.builder().extensions(extensions).build()
     private val renderer = HtmlRenderer.builder().extensions(extensions).softbreak("<br>").nodeRendererFactory { context -> EmbeddedCodeRenderer(context) }.build()
 
-    fun html(text: String, profile: ReadingProfile): String {
-        val document = Jsoup.parse(renderer.render(parser.parse(text)))
+    fun html(text: String, profile: ReadingProfile, bridgeScript: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList()): String {
+        val localStyles = """https://cdnjs.cloudflare.com/ajax/libs/font-awesome/[\d.]+/css/all\.min\.css""".toRegex()
+        val source = localStyles.replace(text, "https://mio.local/assets/fontawesome/css/all.min.css")
+        val document = Jsoup.parse(renderer.render(parser.parse(source)))
+        val cardHeadScripts = document.head().select("script").toList()
+        cardHeadScripts.forEach { it.remove() }
         document.outputSettings().prettyPrint(false)
-        val nodes = mutableListOf<TextNode>()
-        NodeTraversor.traverse(object : NodeVisitor {
-            override fun head(node: org.jsoup.nodes.Node, depth: Int) { if (node is TextNode) nodes += node }
-            override fun tail(node: org.jsoup.nodes.Node, depth: Int) = Unit
-        }, document.body())
-        var dialogue = false
-        nodes.forEach { node ->
-            val parent = node.parent() as? Element ?: return@forEach
-            if ((listOf(parent) + parent.parents()).any { it.normalName() in setOf("pre", "code", "script", "style", "textarea") }) return@forEach
-            val parts = mutableListOf<org.jsoup.nodes.Node>()
-            var run = StringBuilder()
-            var runDialogue = dialogue
-            fun flush() { if (run.isNotEmpty()) { parts += if (runDialogue) Element("span").addClass("room-dialogue").text(run.toString()) else TextNode(run.toString()); run = StringBuilder() } }
-            node.wholeText.forEach { char ->
-                if (char == '“' && !dialogue) { flush(); dialogue = true; runDialogue = true }
-                run.append(char)
-                if (char == '”' && dialogue) { flush(); dialogue = false; runDialogue = false }
+        // A card panel brings its own document, body rules and interactive regions. Reader typography
+        // may style the surrounding prose, but it must not rewrite panel text or override its body.
+        val uiTags = setOf("div", "section", "main", "article", "aside", "header", "footer", "nav", "canvas", "svg", "details", "table", "form", "video", "iframe")
+        val uiRegion = uiTags.joinToString(", ")
+        val embeddedUi = document.select(uiRegion).isNotEmpty() && document.select("style, script, link[rel=stylesheet]").isNotEmpty()
+        run {
+            val nodes = mutableListOf<TextNode>()
+            NodeTraversor.traverse(object : NodeVisitor {
+                override fun head(node: org.jsoup.nodes.Node, depth: Int) { if (node is TextNode) nodes += node }
+                override fun tail(node: org.jsoup.nodes.Node, depth: Int) = Unit
+            }, document.body())
+            var dialogue = false
+            nodes.forEach { node ->
+                val parent = node.parent() as? Element ?: return@forEach
+                val ancestors = listOf(parent) + parent.parents()
+                if (ancestors.any { it.normalName() in setOf("pre", "code", "script", "style", "textarea") || it.normalName() in uiTags }) return@forEach
+                val parts = mutableListOf<org.jsoup.nodes.Node>()
+                var run = StringBuilder()
+                var runDialogue = dialogue
+                fun flush() { if (run.isNotEmpty()) { parts += if (runDialogue) Element("span").addClass("room-dialogue").text(run.toString()) else TextNode(run.toString()); run = StringBuilder() } }
+                node.wholeText.forEach { char ->
+                    if (char == '“' && !dialogue) { flush(); dialogue = true; runDialogue = true }
+                    run.append(char)
+                    if (char == '”' && dialogue) { flush(); dialogue = false; runDialogue = false }
+                }
+                flush()
+                parts.forEach { node.before(it) }; node.remove()
             }
-            flush()
-            parts.forEach { node.before(it) }; node.remove()
         }
         document.head().prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1, maximum-scale=1")
         document.head().prependElement("meta").attr("charset", "utf-8")
-        document.head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob: https://mio.local; style-src 'unsafe-inline' https://mio.local; img-src data: blob: https://mio.local; font-src data: https://mio.local; media-src data: blob:; connect-src data: blob:; worker-src data: blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'")
+        val remote = if (allowRemote) " https:" else ""
+        document.head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob: https://mio.local$remote; style-src 'unsafe-inline' https://mio.local$remote; img-src data: blob: https://mio.local$remote; font-src data: https://mio.local$remote; media-src data: blob:$remote; connect-src data: blob:$remote; worker-src data: blob:$remote; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'")
         val family = if (profile.fontId == "sans") "sans-serif" else "'RoomReader',serif"
         val fontCss = if (profile.fontId == "serif") """
             @font-face{font-family:RoomReader;src:url('https://mio.local/font/extralight');font-weight:100 200;}
@@ -79,9 +92,7 @@ object ReaderDocument {
             @font-face{font-family:RoomReader;src:url('https://mio.local/font/bold');font-weight:700;}
             @font-face{font-family:RoomReader;src:url('https://mio.local/font/heavy');font-weight:800 900;}
         """ else if (profile.fontId != "sans") "@font-face{font-family:RoomReader;src:url('https://mio.local/font/custom');font-weight:100 900;}" else ""
-        document.head().prependElement("style").attr("id", "room-reading-style").appendText("""
-            $fontCss
-            ${baseTypography(profile, family)}
+        val typography = baseTypography(profile, family) + """
             .room-dialogue{color:${profile.dialogueColor};font-weight:${profile.dialogueWeight};}
             em,i{color:${profile.italicColor};font-weight:${profile.italicWeight};}
             strong,b{color:${profile.boldColor};font-weight:${profile.boldWeight};}
@@ -93,10 +104,47 @@ object ReaderDocument {
             code{font-family:monospace;font-size:.9em;} blockquote{margin:12px 0;padding-left:12px;border-left:2px solid #B39AC7;}
             table{border-collapse:collapse;width:100%;} td,th{border:1px solid #D8CCDF;padding:6px;}
             a{color:#765579;} hr{border:0;border-top:1px solid #D8CCDF;} input,button,select,textarea{font:inherit;max-width:100%;}
-        """.trimIndent())
+        """
+        document.head().prependElement("style").attr("id", "room-reading-style").appendText("$fontCss\n$typography")
         document.head().prependElement("script").append("Object.defineProperty(window,'RTCPeerConnection',{value:undefined,writable:false,configurable:false});Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,writable:false,configurable:false});")
+        if (bridgeScript.isNotBlank()) {
+            document.head().appendElement("script").attr("id", "mio-tavern-bridge").append(Regex("</script", RegexOption.IGNORE_CASE).replace(bridgeScript) { "<\\/script" })
+        }
+        if (allowRemote && moduleScripts.isNotEmpty()) {
+            // Card scripts and their imported modules expect the same globals a SillyTavern
+            // extension environment provides. They are loaded locally by the WebView cache/CDN.
+            listOf(
+                "https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js",
+                "https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js",
+                "https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js",
+                "https://cdn.jsdelivr.net/npm/zod@3.23.8/lib/index.umd.js",
+            ).forEach { url -> document.head().appendElement("script").attr("src", url) }
+            document.head().appendElement("script").append("window.YAML=window.YAML||window.jsyaml;")
+            document.head().appendElement("script").append(
+                "window.z=window.z||window.Zod;(function(z){if(!z)return;" +
+                    "if(z.looseObject===undefined)z.looseObject=function(shape){return z.object(shape).passthrough()};" +
+                    "if(z.ZodObject&&!z.ZodObject.prototype.loose)z.ZodObject.prototype.loose=function(){return this.passthrough()};" +
+                    "if(z.ZodType&&!z.ZodType.prototype.prefault)z.ZodType.prototype.prefault=function(v){return this.default(v)};" +
+                    "})(window.z);"
+            )
+        }
+        if (allowRemote && moduleScripts.isNotEmpty()) {
+            document.head().appendElement("script").attr("type", "module").append(
+                "import * as m from 'https://cdn.jsdelivr.net/npm/zod@4.1.12/+esm';" +
+                    "const api=m.z||(m.default&&m.default.z)||m;window.z=Object.assign({},api,{z:api,default:m});"
+            )
+        }
+        moduleScripts.forEach { script ->
+            document.head().appendElement("script").attr("type", "module").attr("data-mio-plugin", "card")
+                .append(Regex("</script", RegexOption.IGNORE_CASE).replace(script) { "<\\/script" })
+        }
+        cardHeadScripts.forEach { document.head().appendChild(it) }
         // Keep reading typography after all model styles, including those merged into the body.
-        document.body().appendElement("style").attr("id", "room-reading-guard").appendText(baseTypography(profile, family))
+        if (!embeddedUi) document.body().appendElement("style").attr("id", "room-reading-guard").appendText(baseTypography(profile, family))
+        if (embeddedUi) {
+            if (source.contains("start-screen")) document.body().addClass("mio-fullscreen-panel")
+            document.body().appendElement("style").attr("id", "mio-panel-viewport").appendText("html,body{min-height:100vh;}body.mio-fullscreen-panel{height:auto !important;min-height:100vh !important;overflow:auto !important;}#start-screen.screen{position:relative !important;top:auto !important;left:auto !important;transform:none !important;margin:16px auto !important;}")
+        }
         return document.outerHtml()
     }
 

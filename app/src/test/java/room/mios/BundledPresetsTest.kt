@@ -9,11 +9,15 @@ class BundledPresetsTest {
         val file = listOf(File("src/main/assets/presets/rong-rhea-v8.json"), File("app/src/main/assets/presets/rong-rhea-v8.json")).first { it.exists() }
         return TavernPresets.read(file.readText()).copy(id = BUNDLED_RONG_ID)
     }
+    private fun meow(): Preset {
+        val file = listOf(File("src/main/assets/presets/meowssiah-2.1.7.json"), File("app/src/main/assets/presets/meowssiah-2.1.7.json")).first { it.exists() }
+        return TavernPresets.read(file.readText()).copy(id = BUNDLED_MEOWSSIAH_ID)
+    }
 
-    @Test fun freshInstallContainsOnlyRongAndClassicalImmediatelyAfterTwentiethEntry() {
-        val data = sampleData().withCurrentBundledPreset(bundled())
-        assertEquals(listOf(BUNDLED_RONG_ID), data.presets.map { it.id })
-        val entries = data.presets.single().entries
+    @Test fun freshInstallContainsRongThenMeowssiahAndClassicalImmediatelyAfterTwentiethEntry() {
+        val data = sampleData().withCurrentBundledPreset(bundled(), meow())
+        assertEquals(listOf(BUNDLED_RONG_ID, BUNDLED_MEOWSSIAH_ID), data.presets.map { it.id })
+        val entries = data.presets.first().entries
         assertEquals(RONG_STYLE_ID, entries[19].id)
         assertEquals(CLASSICAL_STYLE_ID, entries[20].id)
         assertEquals("古风文风", entries[20].optionName)

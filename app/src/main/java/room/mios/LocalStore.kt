@@ -46,9 +46,10 @@ class LocalStore(private val context: Context) {
         if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
         else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
         val bundled = context.bundledRongPreset()
-        updateUnlocked { it.withCurrentBundledPreset(bundled, context.bundledChatPreset()) }
+        updateUnlocked { it.withCurrentBundledPreset(bundled, context.bundledMeowssiahPreset()) }
         val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
         updateUnlocked { it.withBundledMioAvatar(mioAvatar).withBundledMioCard() }
+        updateUnlocked { current -> if (current.bundledCardsVersion >= BUNDLED_CARDS_VERSION) current else current.withBundledCards(context.bundledCards()) }
         updateUnlocked(LongMemory::recover)
         val config = settings.first()
         if (config.channels.isEmpty()) {
@@ -81,8 +82,9 @@ class LocalStore(private val context: Context) {
                 name
             }
             val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
-            val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledChatPreset())
+            val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledMeowssiahPreset())
                 .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
+                .let { data -> if (data.bundledCardsVersion >= BUNDLED_CARDS_VERSION) data else data.withBundledCards(context.bundledCards()) }
             dao.save(LocalDocument(payload = codec.encodeToString(LongMemory.recover(migrated))))
             config?.let { saveSettings(it) }
         } catch (error: Exception) {

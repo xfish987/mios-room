@@ -6,10 +6,16 @@ import java.io.File
 
 class ChatModeTest {
     private fun asset(path: String): File = listOf(File("src/main/$path"), File("app/src/main/$path")).first { it.exists() }
-    private fun chatPreset(): Preset {
-        val preset = TavernPresets.read(asset("assets/presets/mio-chat.json").readText(), "细语 · 聊天模式")
-        return preset
+    private fun rong(): Preset = TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID)
+    private fun meow(): Preset = TavernPresets.read(asset("assets/presets/meowssiah-2.1.7.json").readText(), "Meowssiah").copy(id = BUNDLED_MEOWSSIAH_ID)
+    private fun chatStory(vararg messages: Message) = Story(characterId = "c", title = "聊天", mode = "chat", presetId = BUNDLED_MEOWSSIAH_ID, messages = messages.toList())
+    private fun chatOn(): Pair<Preset, Story> {
+        val preset = meow()
+        val entry = preset.entries.first { it.id == MEOWSSIAH_CHAT_ID }
+        return preset to PromptEngine.toggle(chatStory(Message(role = "user", text = "在吗")), preset, entry, true)
     }
+    private fun promptOf(preset: Preset, story: Story, character: Character = Character(name = "Mio", description = "书店店主")) =
+        PromptEngine.build(character, Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
 
     @Test fun multiMessageReplySplitsIntoBubblesWithPauses() {
         val raw = "<msg>在的。</msg><pause/><msg>你到了吗？</msg><pause long/><msg>我把灯留着。</msg>"
@@ -25,6 +31,14 @@ class ChatModeTest {
         assertEquals("我把伞靠在门边。", bubbles.single().text)
     }
 
+    @Test fun novelOnlyTagsAreDroppedFromBubbles() {
+        val raw = "<game>\n[18:04] 在。\n<options>\n<option>走近</option>\n</options>\n<summary>场记：她抬头。</summary>\n<comment>猫猫说晚安</comment>\n[18:06] 你到了说一声。\n</game>"
+        val bubbles = ChatBubbles.parse(raw)
+        assertEquals(listOf("在。", "你到了说一声。"), bubbles.map { it.text })
+        assertFalse(bubbles.any { it.text.contains("走近") || it.text.contains("场记") || it.text.contains("猫猫") })
+        assertEquals(listOf("18:04", "18:06"), bubbles.map { it.label })
+    }
+
     @Test fun latestSessionPicksTheMostRecentOfEachKind() {
         val chatOld = Story(characterId = "c", title = "聊天旧", mode = "chat", updated = 100)
         val chatNew = Story(characterId = "c", title = "聊天新", mode = "chat", updated = 300)
@@ -37,16 +51,45 @@ class ChatModeTest {
         assertNull(latestSession(listOf(bookOld), "c", chat = true))
     }
 
-    @Test fun chatStoriesAreLockedToTheChatPreset() {
-        val chat = chatPreset()
+    @Test fun upgradeReplacesLegacyChatPresetAndSwitchesChatSessionsToMeowssiah() {
+        val legacy = Preset(id = LEGACY_CHAT_PRESET_ID, name = "细语 · 聊天模式", entries = listOf(PromptEntry("main", content = "旧聊天")))
         val stories = listOf(
-            Story(characterId = "c", title = "聊天", mode = "chat", presetId = BUNDLED_RONG_ID),
-            Story(characterId = "c", title = "故事", presetId = BUNDLED_RONG_ID)
+            Story(characterId = "c", title = "聊天", mode = "chat", presetId = LEGACY_CHAT_PRESET_ID, bookPresetId = BUNDLED_RONG_ID, options = mapOf(LEGACY_CHAT_PRESET_ID to mapOf("x" to true))),
+            Story(characterId = "c", title = "故事", presetId = BUNDLED_RONG_ID, options = mapOf(BUNDLED_MEOWSSIAH_ID to mapOf(MEOWSSIAH_CHAT_ID to true, "keep" to true))),
         )
-        val data = AppData(presets = listOf(defaultPreset().copy(id = BUNDLED_RONG_ID), chat), stories = stories, bundledPresetVersion = 0)
-            .withCurrentBundledPreset(TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID), chat)
-        assertEquals(CHAT_PRESET_ID, data.stories.first { it.title == "聊天" }.presetId)
-        assertEquals(BUNDLED_RONG_ID, data.stories.first { it.title == "故事" }.presetId)
+        val data = AppData(presets = listOf(rong(), legacy), stories = stories, bundledPresetVersion = 18).withCurrentBundledPreset(rong(), meow())
+        assertEquals(listOf(BUNDLED_RONG_ID, BUNDLED_MEOWSSIAH_ID), data.presets.map { it.id })
+        val chat = data.stories.first { it.title == "聊天" }
+        assertEquals(BUNDLED_MEOWSSIAH_ID, chat.presetId)
+        assertEquals(true, chat.options[BUNDLED_MEOWSSIAH_ID]?.get(MEOWSSIAH_CHAT_ID))
+        assertFalse(chat.options.containsKey(LEGACY_CHAT_PRESET_ID))
+        val book = data.stories.first { it.title == "故事" }
+        assertEquals(BUNDLED_RONG_ID, book.presetId)
+        assertEquals(mapOf(MEOWSSIAH_CHAT_ID to false, "keep" to true), book.options[BUNDLED_MEOWSSIAH_ID])
+    }
+
+    @Test fun optionsHelpersKeepChatFormatScopedToChatSessions() {
+        val inherited = mapOf(
+            BUNDLED_MEOWSSIAH_ID to mapOf(MEOWSSIAH_CHAT_ID to false, "keep" to true),
+            LEGACY_CHAT_PRESET_ID to mapOf("x" to true),
+        )
+        val chat = inherited.withChatMode(BUNDLED_MEOWSSIAH_ID)
+        assertEquals(true, chat[BUNDLED_MEOWSSIAH_ID]?.get(MEOWSSIAH_CHAT_ID))
+        assertEquals(true, chat[BUNDLED_MEOWSSIAH_ID]?.get("keep"))
+        assertFalse(chat.containsKey(LEGACY_CHAT_PRESET_ID))
+        val book = inherited.withoutChatMode()
+        assertEquals(false, book.getValue(BUNDLED_MEOWSSIAH_ID)[MEOWSSIAH_CHAT_ID])
+        assertEquals(true, book[BUNDLED_MEOWSSIAH_ID]?.get("keep"))
+        assertFalse(book.containsKey(LEGACY_CHAT_PRESET_ID))
+    }
+
+    @Test fun newSessionsPickTheRightPresetOnEachSide() {
+        val data = AppData(presets = listOf(rong(), meow()))
+        assertEquals(BUNDLED_MEOWSSIAH_ID, data.chatStoryPresetId())
+        assertEquals(BUNDLED_RONG_ID, data.bookStoryPresetId(null))
+        assertEquals(BUNDLED_RONG_ID, data.bookStoryPresetId(Story(characterId = "c", title = "聊天", mode = "chat", presetId = BUNDLED_MEOWSSIAH_ID, bookPresetId = BUNDLED_RONG_ID)))
+        assertEquals(BUNDLED_RONG_ID, data.bookStoryPresetId(Story(characterId = "c", title = "聊天", mode = "chat", presetId = BUNDLED_MEOWSSIAH_ID)))
+        assertEquals(BUNDLED_RONG_ID, data.bookStoryPresetId(Story(characterId = "c", title = "故事", presetId = BUNDLED_RONG_ID)))
     }
 
     @Test fun stampedLinesBecomeSeparateBubblesWithStoryTime() {
@@ -59,9 +102,19 @@ class ChatModeTest {
         val later = ChatBubbles.parse("[18:04] 在。\n[18:31] 刚忙完。")
         assertEquals(2200, later[1].pauseMs)
         assertEquals(1, ChatBubbles.parse("[18:04] 在。").size)
-        val shown = TavernRegex.apply("[18:04] 在。\n[18:05] 刚烧上水。", chatPreset().regexScripts, 2, true)
-        assertFalse(shown.contains("18:04")); assertFalse(shown.contains("18:05"))
-        assertTrue(shown.contains("在。")); assertTrue(shown.contains("刚烧上水。"))
+    }
+
+    @Test fun stampOnItsOwnLineJoinsTheFollowingMessage() {
+        val raw = "[11-26 02:31]\n还在，二楼理书。你过来吧，门没锁。"
+        val bubbles = ChatBubbles.parse(raw)
+        assertEquals(1, bubbles.size)
+        assertEquals("还在，二楼理书。你过来吧，门没锁。", bubbles.single().text)
+        assertEquals("02:31", bubbles.single().label)
+        val multi = "[11-26 02:31]\n在。\n[11-26 02:33]\n你到了说一声。"
+        val rows = ChatBubbles.parse(multi)
+        assertEquals(listOf("在。", "你到了说一声。"), rows.map { it.text })
+        assertEquals(listOf("02:31", "02:33"), rows.map { it.label })
+        assertEquals("还在，二楼理书。你过来吧，门没锁。", ChatBubbles.preview(raw))
     }
 
     @Test fun bubbleCountVariesBetweenOneAndThreePerMessage() {
@@ -96,48 +149,149 @@ class ChatModeTest {
         assertEquals(listOf("在的。", "我刚"), bubbles.map { it.text })
     }
 
-    @Test fun chatPresetAsksForShortBubbleOutputAndHidesTagsInBookMode() {
-        val preset = chatPreset()
-        assertEquals("细语 · 聊天模式", preset.name)
-        assertTrue(preset.entries.any { it.marker && it.id == "chatHistory" })
-        val main = preset.entries.first { it.id == "main" }
-        assertTrue(main.content.contains("从没见过面"))
-        assertTrue(main.content.contains("第一人称"))
-        listOf("chat-time", "chat-persona", "chat-mood", "chat-format", "chat-example", "chat-reply").forEach { id -> assertTrue("missing $id", preset.entries.any { it.id == id }) }
-        assertTrue(preset.entries.first { it.id == "chat-format" }.content.contains("[10-16 21:06]"))
-        assertTrue(preset.entries.first { it.id == "chat-mood" }.content.contains("4–5 条"))
-        assertFalse(preset.entries.any { it.id == "dialogueExamples" })
-        val regex = preset.regexScripts.first { it.str("id") == "chat-strip-bubble-tags" }
-        val timeRegex = preset.regexScripts.first { it.str("id") == "chat-strip-time-prefix" }
-        assertEquals("[18:04] 在。\n[18:05] 刚烧上水。".lines().joinToString("\n") { it.substringAfter("] ").trim() }, TavernRegex.apply("[18:04] 在。\n[18:05] 刚烧上水。", listOf(timeRegex), 2, true))
-        val source = "<msg>在的。</msg><pause/> 你到了吗？"
-        assertEquals("在的。你到了吗？", TavernRegex.apply(source, listOf(regex), 2, true))
-        assertEquals(source, TavernRegex.apply(source, listOf(regex), 2, false))
+    @Test fun bundledPresetCarriesOriginalOptionsAndBothNewEntries() {
+        val preset = meow()
+        assertEquals("小猫之神 · Meowssiah 2.1.7", preset.name)
+        val entries = preset.entries
+        listOf("personaDescription", "worldInfoBefore", "charDescription", "charPersonality", "scenario", "worldInfoAfter", "dialogueExamples", "chatHistory").forEach { id ->
+            assertEquals("marker $id", 1, entries.count { it.id == id && it.marker })
+        }
+        assertFalse(entries.first { it.id == "meow-attribution" }.enabled)
+        listOf("角色控制", "涩涩控制", "涩涩风格", "主文风选择", "文风细节", "额外设定", "多视角模式", "输出格式模块", "聊天模式").forEach { group ->
+            assertTrue("missing group $group", entries.any { PromptEngine.isOption(it) && it.group == group })
+        }
+        assertTrue(entries.any { it.id == "meow-nsfw-normal" && it.exclusive })
+        assertTrue(entries.any { it.id == "meow-style-main" && it.exclusive })
+        assertTrue(entries.any { it.id == "meow-retell-on" && it.exclusive })
+
+        val chat = entries.first { it.id == MEOWSSIAH_CHAT_ID }
+        assertEquals("聊天模式", chat.optionName)
+        assertEquals("聊天模式", chat.group)
+        assertFalse(chat.exclusive)
+        assertFalse(chat.enabled)
+        assertEquals(0, chat.depth)
+        assertEquals(entries.lastIndex, entries.indexOfFirst { it.id == MEOWSSIAH_CHAT_ID })
+        assertTrue(chat.content.contains("[MM-DD HH:MM]"))
+        assertTrue(chat.content.contains("社交网络"))
+        assertTrue(chat.content.contains("1 到 5 条"))
+
+        val jinjiang = entries.first { it.id == MEOWSSIAH_JINJIANG_ID }
+        assertEquals("古风写作模式", jinjiang.optionName)
+        assertEquals("主文风选择", jinjiang.group)
+        assertTrue(jinjiang.exclusive)
+        assertFalse(jinjiang.enabled)
+        assertTrue(jinjiang.content.contains("晋江古风"))
+        assertFalse(jinjiang.content.contains("{{setvar"))
+        assertTrue(entries.indexOf(jinjiang) < entries.indexOfFirst { it.id == "meow-history-review" })
+
+        entries.forEach {
+            assertFalse("${it.id} still has catgodml", it.content.contains("catgodml"))
+            assertFalse("${it.id} still has comments", it.content.contains("{{//"))
+        }
     }
 
-    @Test fun chatPresetPromptCarriesCharacterAndNeverNovelProtocol() {
-        val preset = chatPreset()
-        val story = Story(characterId = "c", title = "聊天", messages = listOf(Message(role = "user", text = "在吗")))
-        val prompt = PromptEngine.build(Character(name = "Mio", description = "书店店主"), Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
-        assertTrue(prompt.contains("书店店主"))
-        assertTrue(prompt.contains("[10-16 20:12]") || prompt.contains("[10-16 19:40]"))
-        assertTrue(prompt.contains("从没见过面"))
-        assertTrue(prompt.contains("情绪与条数") || prompt.contains("4–5 条"))
-        assertFalse(prompt.contains("{{time}}"))
-        assertFalse(prompt.contains("{{lastchat}}"))
+    @Test fun chatOptionSwitchesPromptBetweenChatAndNovelModules() {
+        val (preset, story) = chatOn()
+        val chat = promptOf(preset, story)
+        assertTrue(chat.contains("社交网络上互相发私信"))
+        assertTrue(chat.contains("书店店主"))
+        assertTrue(chat.contains("在吗"))
+        assertTrue(chat.contains("[MM-DD HH:MM]"))
+        assertTrue(chat.contains("认识的第 1 天") || chat.contains("认识的第 2 天"))
+        assertFalse(chat.contains("{{date}}"))
+        assertFalse(chat.contains("{{chat_day}}"))
+        assertFalse(chat.contains("正文要用<game>"))
+        assertFalse(chat.contains("要写够1000字"))
+        assertFalse(chat.contains("高密度剧本场记状态卡"))
+        assertFalse(chat.contains("如同电影运镜"))
+
+        val novel = promptOf(preset, chatStory(Message(role = "user", text = "在吗")))
+        assertTrue(novel.contains("正文要用<game>"))
+        assertTrue(novel.contains("要写够1000字"))
+        assertTrue(novel.contains("高密度剧本场记状态卡"))
+        assertFalse(novel.contains("社交网络上互相发私信"))
+
+        val jinjiang = preset.entries.first { it.id == MEOWSSIAH_JINJIANG_ID }
+        val chatWithJinjiang = PromptEngine.toggle(story, preset, jinjiang, true)
+        assertFalse(promptOf(preset, chatWithJinjiang).contains("晋江古风"))
     }
 
-    @Test fun characterSystemPromptCannotOverrideChatInstructions() {
-        val preset = chatPreset()
-        val character = Character(name = "Mio", systemPrompt = "以第三人称叙述，写小说正文。", postHistoryInstructions = "保持小说旁白。")
-        val story = Story(characterId = "c", title = "聊天", messages = listOf(Message(role = "user", text = "在吗")))
-        val prompt = PromptEngine.build(character, Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
-        assertTrue(prompt.contains("从没见过面"))
-        assertFalse(prompt.contains("以第三人称叙述"))
-        assertFalse(prompt.contains("保持小说旁白"))
-        assertTrue(prompt.contains("在吗"))
-        assertFalse(prompt.contains("<story_plot>"))
-        assertFalse(prompt.contains("STORY_PLOT_OUTPUT"))
+    @Test fun uncheckingChatOptionReturnsToPresetOriginalState() {
+        val preset = meow()
+        val entry = preset.entries.first { it.id == MEOWSSIAH_CHAT_ID }
+        val story = PromptEngine.toggle(chatStory(Message(role = "user", text = "在吗")), preset, entry, true)
+        assertTrue(PromptEngine.chatMode(preset, story))
+        val off = PromptEngine.toggle(story, preset, entry, false)
+        assertFalse(PromptEngine.chatMode(preset, off))
+        assertTrue(promptOf(preset, off).contains("正文要用<game>"))
+    }
+
+    @Test fun chatFormatEntryIsTheLastInstruction() {
+        val (preset, story) = chatOn()
+        val result = PromptEngine.build(Character(name = "Mio", description = "书店店主"), Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList())
+        assertTrue(result.last().content.contains("社交网络上互相发私信"))
+        assertTrue(result.last().content.contains("[MM-DD HH:MM]"))
+    }
+
+    @Test fun readingModeIgnoresChatEntryEvenIfItIsEnabledByDefault() {
+        val base = meow()
+        val preset = base.copy(entries = base.entries.map { if (it.id == MEOWSSIAH_CHAT_ID) it.copy(enabled = true) else it })
+        val story = Story(characterId = "c", title = "阅读", mode = "book", messages = listOf(Message(role = "user", text = "在吗")))
+        assertFalse(PromptEngine.chatMode(preset, story))
+        val prompt = promptOf(preset, story)
+        assertFalse(prompt.contains("社交网络上互相发私信"))
+        assertTrue(prompt.contains("正文要用<game>"))
+    }
+
+    @Test fun chatOffKeepsNovelBlocksInsideTheBubble() {
+        val raw = "[18:04] 她抬头。\n<summary>场记：她把书合上。</summary>\n<options><option>走近</option></options>\n<comment>猫猫说晚安</comment>"
+        val bubbles = ChatBubbles.parse(raw, dropNovelBlocks = false)
+        assertEquals(1, bubbles.size)
+        assertTrue(bubbles.single().text.contains("她把书合上"))
+        assertTrue(bubbles.single().text.contains("走近"))
+        assertTrue(bubbles.single().text.contains("猫猫说晚安"))
+        assertFalse(bubbles.single().text.contains("<summary>"))
+    }
+
+    @Test fun unfinishedNovelBlockDoesNotFlashWhileStreaming() {
+        val partial = "[18:04] 在。\n<summary>场记：她刚"
+        val bubbles = ChatBubbles.parse(partial, streaming = true)
+        assertEquals(listOf("在。"), bubbles.map { it.text })
+        assertFalse(bubbles.any { it.text.contains("场记") })
+    }
+
+    @Test fun thinkBlockIsRemovedInChatMode() {
+        val raw = "[18:04] 在。\n<think>她其实很高兴。</think>\n[18:05] 你到了说一声。"
+        val bubbles = ChatBubbles.parse(raw)
+        assertEquals(listOf("在。", "你到了说一声。"), bubbles.map { it.text })
+        assertFalse(bubbles.any { it.text.contains("高兴") })
+    }
+
+    @Test fun characterSystemPromptAndOutputFormatStayOutOfChatMode() {
+        val character = Character(name = "Mio", description = "书店店主", systemPrompt = "以第三人称叙述，写小说正文。", postHistoryInstructions = "保持小说旁白。", outputFormat = "必须输出<status time=\"傍晚\" place=\"书店\" event=\"抬头\" affection=\"10\" />")
+        val (preset, story) = chatOn()
+        val chat = promptOf(preset, story, character)
+        assertFalse(chat.contains("以第三人称叙述"))
+        assertFalse(chat.contains("保持小说旁白"))
+        assertFalse(chat.contains("必须输出<status"))
+        val novel = promptOf(preset, chatStory(Message(role = "user", text = "在吗")), character)
+        assertTrue(novel.contains("必须输出<status"))
+        assertFalse(novel.contains("以第三人称叙述"))
+    }
+
+    @Test fun chatHistoryCarriesDatesToTheModel() {
+        val preset = meow()
+        val entry = preset.entries.first { it.id == MEOWSSIAH_CHAT_ID }
+        val story = PromptEngine.toggle(chatStory(Message(role = "user", text = "[18:04] 在。", time = System.currentTimeMillis())), preset, entry, true)
+        val prompt = promptOf(preset, story)
+        assertTrue(prompt, Regex("\\[\\d{2}-\\d{2} 18:04] 在。").containsMatchIn(prompt))
+    }
+
+    @Test fun bundledUpgradeAddsMeowssiahOnceAndKeepsRong() {
+        val first = AppData().withCurrentBundledPreset(rong(), meow())
+        assertEquals(listOf(BUNDLED_RONG_ID, BUNDLED_MEOWSSIAH_ID), first.presets.map { it.id })
+        assertEquals(19, first.bundledPresetVersion)
+        assertEquals(first, first.withCurrentBundledPreset(rong(), meow()))
     }
 
     @Test fun storyModeDefaultsToBookAndSurvivesCodec() {
@@ -146,51 +300,4 @@ class ChatModeTest {
         val chat = Story(characterId = "c", title = "聊天", mode = "chat")
         assertEquals("chat", codec.decodeFromString<Story>(codec.encodeToString(Story.serializer(), chat)).mode)
     }
-
-    @Test fun oldBundledChatPresetIsRefreshedButEditedOneIsKept() {
-        val chat = chatPreset().copy(id = CHAT_PRESET_ID)
-        val oldMain = "你把 {{char}} 当作正在和你发消息的人，用即时通讯的口吻说话，不是小说旁白。"
-        val oldChat = chat.copy(entries = chat.entries.map { if (it.id == "main") it.copy(content = oldMain) else it } + PromptEntry(id = "dialogueExamples", marker = true))
-        val refreshed = AppData(presets = listOf(oldChat, defaultPreset()), bundledPresetVersion = 5).withCurrentBundledPreset(TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID), chat)
-        val updated = refreshed.presets.first { it.id == CHAT_PRESET_ID }
-        assertTrue(updated.entries.first { it.id == "main" }.content.contains("第一人称"))
-        assertFalse(updated.entries.any { it.id == "dialogueExamples" })
-        val edited = oldChat.copy(entries = oldChat.entries.map { if (it.id == "main") it.copy(content = "我自己改的聊天提示词") else it })
-        val kept = AppData(presets = listOf(edited, defaultPreset()), bundledPresetVersion = 5).withCurrentBundledPreset(TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID), chat)
-        assertEquals("我自己改的聊天提示词", kept.presets.first { it.id == CHAT_PRESET_ID }.entries.first { it.id == "main" }.content)
-    }
-
-    @Test fun bundledUpgradeAddsChatPresetOnceAndKeepsRong() {
-        val rong = TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG").copy(id = BUNDLED_RONG_ID)
-        val chat = chatPreset().copy(id = CHAT_PRESET_ID)
-        val data = AppData().withCurrentBundledPreset(rong, chat)
-        assertEquals(listOf(BUNDLED_RONG_ID, CHAT_PRESET_ID), data.presets.map { it.id })
-        assertEquals(18, data.bundledPresetVersion)
-        assertEquals(data, data.withCurrentBundledPreset(rong, chat))
-    }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

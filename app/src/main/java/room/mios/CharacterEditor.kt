@@ -64,6 +64,8 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
             0 -> {
                 AvatarPicker(value.name, value.avatarPng, { value = value.copy(avatarPng = it) }, { avatarBusy = it })
                 Field("名字 · name", value.name, { value = value.copy(name = it) })
+                ToggleRow("聊天专用角色", value.chatCharacter) { value = value.copy(chatCharacter = it) }
+                Note("开启后显示在「聊天角色」名单；点卡片直接进入聊天。关闭后仍可从角色菜单或首页「和谁聊天」进入聊天。")
                 Field("角色描述 · description", value.description, { value = value.copy(description = it) }, 4)
                 Field("性格 · personality", value.personality, { value = value.copy(personality = it) }, 2)
                 Field("故事背景 · scenario", value.scenario, { value = value.copy(scenario = it) }, 3)

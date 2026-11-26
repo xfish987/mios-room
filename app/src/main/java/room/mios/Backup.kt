@@ -47,6 +47,10 @@ object BackupCodec {
         return result
     }
     fun validateSettings(settings: Settings) {
+            unique(settings.chatProfiles.map { it.id })
+            unique(settings.chatBackgrounds.map { it.id })
+            require(settings.availableChatProfiles().any { it.id == settings.activeChatProfileId }) { "备份中的聊天方案不存在" }
+            settings.availableChatProfiles().forEach { settings.withChatProfile(it, false) }
             unique(settings.readingProfiles.map { it.id })
             unique(settings.readingFonts.map { it.id })
             unique(settings.readingBackgrounds.map { it.id })

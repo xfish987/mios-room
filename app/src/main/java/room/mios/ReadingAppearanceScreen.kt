@@ -228,11 +228,11 @@ internal fun readingBackgroundResource(id: String): Int = when (id) {
 }
 
 @Composable private fun AppearanceHeading(title: String) { Text(title, fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(top = 8.dp)) }
-@Composable private fun AppearanceSlider(title: String, valueLabel: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+@Composable internal fun AppearanceSlider(title: String, valueLabel: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Column { Row(Modifier.fillMaxWidth()) { Text(title, color = Ink, modifier = Modifier.weight(1f)); Text(valueLabel, color = Muted, fontSize = 13.sp) }; Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range, modifier = Modifier.semantics { contentDescription = title }) }
 }
 @Composable private fun AppearanceWeight(title: String, value: Int, onChange: (Int) -> Unit) { AppearanceSlider(title, "$value", value.toFloat(), 100f..900f) { onChange((it / 100).toInt().coerceIn(1, 9) * 100) } }
-@Composable private fun AppearanceColor(title: String, value: String, onChange: (String) -> Unit) {
+@Composable internal fun AppearanceColor(title: String, value: String, onChange: (String) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var hex by remember(value) { mutableStateOf(value) }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { Text(title, color = Ink, modifier = Modifier.weight(1f)); TextButton(onClick = { editing = true }) { Box(Modifier.size(24.dp).background(Color(android.graphics.Color.parseColor(value)), CircleShape)); Spacer(Modifier.width(8.dp)); Text(value) } }

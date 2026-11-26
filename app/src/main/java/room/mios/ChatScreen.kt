@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
     BackHandler { flushDraft(); onBack() }
     LaunchedEffect(draft) { kotlinx.coroutines.delay(350); if (draft != story.draft) vm.updateStory(story.id) { it.copy(draft = draft) } }
     LaunchedEffect(story.id) {
+        vm.syncStoryMode(story.id)
         vm.onStoryOpened(story.id)
         while (true) { kotlinx.coroutines.delay(10 * 60_000L); vm.onStoryOpened(story.id) }
     }
@@ -69,6 +70,7 @@ import kotlinx.coroutines.launch
         ChatRoom(
             story = story, character = character, persona = persona, settings = settings,
             live = live, generating = running == story.id, draft = draft, onDraft = { draft = it },
+            chatMode = PromptEngine.chatMode(preset, story),
             onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } },
             onBack = { flushDraft(); onBack() }, onMenu = { menu = true }, onOptions = { options = true },
             onMessage = { if (running != story.id) selected = it },
@@ -80,7 +82,11 @@ import kotlinx.coroutines.launch
         draft = draft, onDraft = { draft = it },
         onBack = { flushDraft(); onBack() }, onMenu = { menu = true },
         onOptions = { options = true }, onMessage = { if (running != story.id) selected = it },
-        onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } }, requestedMessage = messageJump, onRequestHandled = { messageJump = null }
+        onSend = { if (running == story.id) vm.stop() else { submittedDraft = draft; vm.send(story.id, draft) } }, requestedMessage = messageJump, onRequestHandled = { messageJump = null },
+        onBridgeSend = { text -> if (text.isBlank()) { if (running != story.id) vm.send(story.id, "", regenerate = true) } else if (running != story.id) vm.send(story.id, text) },
+        onBridgeDraft = { text -> draft = text; vm.updateStory(story.id) { it.copy(draft = text) } },
+        onBridgeVariables = { raw -> vm.saveBridgeVariables(story.id, raw) },
+        onBridgeToast = { text -> if (text.isNotBlank()) { ToastLedger.record(story.id, text); vm.notice.value = text } },
     )
     }
 
@@ -93,11 +99,21 @@ import kotlinx.coroutines.launch
                 val target = latestSession(data.stories, story.characterId, chat = !inChat)
                 if (target != null) onOpenStory(target.id) else if (inChat) vm.newStory(character, open = onOpenStory) else vm.newStory(character, mode = "chat", open = onOpenStory)
             }
-            listOf("conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), "reading" to ("reading" to "阅读外观"), "memory" to ("memory" to "记忆管理")).forEach { (destination, item) ->
+            if (story.mode != "chat" && story.messages.size == 1 && story.messages[0].role == "assistant" && character.alternateGreetings.isNotEmpty()) {
+                MenuRow("book", "换一个开场白", "在首个开场白与 ${character.alternateGreetings.size} 个备选开场白之间切换") {
+                    menu = false
+                    val all = listOf(character.greeting) + character.alternateGreetings
+                    val next = all[(all.indexOf(story.messages[0].text) + 1).mod(all.size)]
+                    vm.updateStory(story.id) { it.copy(messages = listOf(it.messages[0].copy(text = next, edited = false))) }
+                }
+            }
+            listOf("presets" to ("sliders" to "切换预设"), "conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), (if (inChat) "chatAppearance" to ("chat" to "聊天外观") else "reading" to ("reading" to "阅读外观")), "memory" to ("memory" to "记忆管理")).forEach { (destination, item) ->
                 MenuRow(item.first, item.second, when (destination) {
+                    "presets" -> "选择当前会话使用的提示词预设"
                     "conversations" -> "新建、切换与整理会话"
                     "world" -> "关键词、条目与故事背景"
                     "character" -> "角色设定与头像"
+                    "chatAppearance" -> "聊天背景、消息气泡与输入框"
                     "reading" -> "正文字号与行距"
                     else -> "只属于这段故事的回忆"
                 }) { flushDraft(); menu = false; panel = destination }
@@ -108,9 +124,11 @@ import kotlinx.coroutines.launch
         Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text("${preset.name} · 会话选项", fontFamily = RoomSerif, fontSize = 18.sp, color = Ink)
             TextButton(onClick = { options = false; flushDraft(); onSettings() }) { Text("故事身份与预设"); Glyph("next", modifier = Modifier.size(16.dp)) }
-            val entries = preset.entries.filter { PromptEngine.isOption(it) }
+            val chatEntry = PromptEngine.chatModeEntry(preset)
+            if (chatEntry != null && story.mode == "chat") Note("「聊天模式」默认开启；开启时文风、字数、视角、行动选项与总结类条目暂时停用。取消勾选后按预设原本的小说格式回复，再次进入聊天会重新开启。")
+            val entries = preset.entries.filter { PromptEngine.isOption(it) && !(story.mode != "chat" && it.id == MEOWSSIAH_CHAT_ID) }
             if (entries.isEmpty()) Note("预设暂无选项，可在条目编辑中添加。")
-            entries.groupBy { it.group.ifBlank { "其他选项" } }.forEach { (group, rows) ->
+            entries.groupBy { it.group.ifBlank { "其他选项" } }.toList().sortedBy { (group, _) -> if (group == "聊天模式") 0 else 1 }.forEach { (group, rows) ->
                 Text(group, color = Mauve, modifier = Modifier.padding(vertical = 8.dp))
                 rows.forEach { entry ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { vm.updateStory(story.id) { PromptEngine.toggle(it, preset, entry, if (entry.exclusive) true else !PromptEngine.enabled(entry, preset, it)) } }, verticalAlignment = Alignment.CenterVertically) {
@@ -123,8 +141,14 @@ import kotlinx.coroutines.launch
         }
     }
     when (panel) {
+        "presets" -> Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { PresetPickerScreen(story, data, vm) { panel = null } } }
+        }
         "conversations" -> ConversationManager(character, story, data, vm, { panel = null }, { id -> panel = null; onOpenStory(id) }, { panel = null; onBack() })
         "world", "character" -> CharacterEditor(character, onClose = { panel = null }, onSave = { vm.saveCharacter(it); panel = null }, initialPage = if (panel == "world") 1 else 0)
+        "chatAppearance" -> if (story.mode == "chat") Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { ChatAppearanceScreen(settings, vm) { panel = null } } }
+        }
         "reading" -> Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { ReadingAppearanceScreen(settings, vm, { panel = null }, story) } }
         }
@@ -141,7 +165,9 @@ import kotlinx.coroutines.launch
     story: Story, character: Character, persona: Persona?, preset: Preset, settings: Settings,
     live: String, generating: Boolean, canSend: Boolean, draft: String, onDraft: (String) -> Unit,
     onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit, onMessage: (Message) -> Unit,
-    onSend: () -> Unit, requestedMessage: String? = null, onRequestHandled: () -> Unit = {}
+    onSend: () -> Unit, requestedMessage: String? = null, onRequestHandled: () -> Unit = {},
+    onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null,
+    onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null,
 ) {
     val messages = story.messages
     val pager = rememberPagerState(initialPage = messages.lastIndex.coerceAtLeast(0), pageCount = { messages.size.coerceAtLeast(1) })
@@ -193,7 +219,7 @@ import kotlinx.coroutines.launch
                     val byPreset = TavernRegex.apply(text, preset.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
                     TavernRegex.apply(byPreset, character.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
                 }
-                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating)
+                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating, story = story, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast)
             }
         }
         AnimatedVisibility(visible = !immersive, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
@@ -244,8 +270,13 @@ import kotlinx.coroutines.launch
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false, generating: Boolean = false) {
+@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false, generating: Boolean = false, story: Story? = null, onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null) {
     val profile = settings.activeReadingProfile()
+    val hasCardMarkup = raw.contains("<script", ignoreCase = true) || readable.contains("<script", ignoreCase = true)
+    val pluginScripts = if (story != null) PluginManifests.mountsCardScripts(character, settings, hasCardMarkup, generating && message.status == "running") else emptyList()
+    val bridgeJson = remember(story, message, generating, character, persona, settings) {
+        if (story == null || (generating && message.status == "running")) "" else TavernBridge.json(story, message, character, persona, settings)
+    }
     val user = message.role == "user"
     val accent = if (user) Color(0xFFA57C96) else Color(0xFFA68DBD)
     val avatar = if (user) persona?.avatarPng.orEmpty() else character.avatarPng
@@ -282,7 +313,7 @@ import kotlinx.coroutines.launch
             }
             }
             }
-            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running" && generating)
+            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running" && generating, allowRemote = story != null && PluginManifests.enabled(settings, "remote-assets"), moduleScripts = pluginScripts, bridgeJson = bridgeJson, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast)
 
             if (!user && !immersive) {
                 val choices = remember(raw) { Regex("<w2g>([\\s\\S]*?)</w2g>").find(raw)?.groupValues?.get(1)?.lines()?.map(String::trim)?.filter(String::isNotBlank).orEmpty() }

@@ -42,8 +42,10 @@ class ChatTimelineTest {
     }
 
     @Test fun promptCarriesDayAndGapWithoutLeavingMacros() {
-        val file = listOf(java.io.File("app/src/main/assets/presets/mio-chat.json"), java.io.File("src/main/assets/presets/mio-chat.json")).first { it.exists() }
-        val preset = TavernPresets.read(file.readText(), "聊天")
+        val preset = Preset(entries = listOf(
+            PromptEntry("chatHistory", marker = true),
+            PromptEntry("timeline", "时间线", "这是认识第 {{chat_day}} 天（{{chat_gap}} 天前），现在是 {{time}}。"),
+        ))
         val story = Story(characterId = "c", title = "隔天", created = day(2, 20), messages = listOf(Message(role = "user", text = "在吗", time = day(1, 21))))
         val prompt = PromptEngine.build(Character(name = "Mio"), Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
         assertTrue(prompt.contains("认识第 3 天"))

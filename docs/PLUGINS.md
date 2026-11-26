@@ -1,0 +1,93 @@
+# 插件系统设计（0.5.0）
+
+## 结论：不直接装载 SillyTavern 扩展
+
+Tavern Helper 是浏览器扩展，依赖 SillyTavern 的 DOM、扩展宿主、事件总线、聊天 DOM 与设置存储。把它的 `manifest.json` 或源码原样塞进 App 的 WebView 不能工作，也不安全。卡里的 `data.extensions.tavern_helper.scripts` 是「卡片自带脚本」，不是可安装扩展包。
+
+Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控的兼容宿主**，让卡片脚本按它熟悉的 API 运行，而不是假装能安装 ST 扩展。
+
+## 插件模型
+
+每个插件有固定清单（`PluginManifest`）：
+
+- `id`：`tavern-helper` / `mvu` / `stscript` / `remote-assets`
+- `name`、`version`、`description`
+- `capabilities`：`card-scripts`、`variables`、`slash-commands`、`network`
+- `defaultEnabled`：默认开启；用户可在设置 → 插件管理关闭
+- 状态保存在 `Settings.pluginStates`，不随聊天/备份写入任何密钥
+
+本轮内置四个插件：
+
+1. **Tavern Helper 兼容宿主**（`tavern-helper`）
+   - 在消息页注入 `TavernHelper` / `SillyTavern` / `Mvu` / `toastr` / lodash 子集。
+   - 读取卡片 `extensions.tavern_helper.scripts` 中 `type=script`、`enabled=true` 的脚本，以 `<script type="module">` 注入。
+   - 远程 `import`（jsdelivr 等）由 WebView 的 ES module 加载器执行；需要同时开启「远程素材与模块」插件和网络权限。
+   - 只暴露窄桥：`send` / `draft` / `regenerate` / `writeVariables` / `toast`；不暴露密钥、文件或任意原生调用。
+
+2. **MVU 变量引擎**（`mvu`）
+   - 原生读取 `<UpdateVariable>` / `<update>` 的 JSON Patch，维护 `Story.variables`。
+   - 以 `Mvu.getMvuData` / `replaceMvuData`、`getChatMessages(...).data.stat_data` 暴露给面板。
+   - 关闭后不解析、不注入变量桥，面板读到空对象。
+
+3. **STscript 解释器**（`stscript`）
+   - 支持卡片/面板常见的命令与管线：`/send`、`/sendas`、`/sys`、`/comment`、`/trigger`、`/gen`、`/continue`、`/setinput`、`/setvar`、`/getvar`、`/addvar`、`/incvar`、`/decvar`、`/if`、`/else`、`/endif`、`/echo`、`/pass`、`/delay`、`/random`、`/pick`、`/message`、`/messages`、`/delete`、`/hide`、`/unhide`。
+   - `||`、`|` 管线；变量与 `{{getvar::}}` 宏；错误以 toast 提示，不静默。
+   - 不承诺 STscript 100% 语义（闭包、子管线、所有扩展命令），但不再只认三个命令。
+
+4. **远程素材与模块**（`remote-assets`）
+   - 关闭时：保持旧的离线策略（`blockNetworkLoads=true`，CSP `default-src 'none'`，外部图片/字体/CDN 403）。
+   - 开启时：`blockNetworkLoads=false`；CSP 允许 `https:` 的 img/style/font/script/connect/media；外部 CDN、Google Fonts、卡片远程图片正常加载。
+   - WebView 导航仍限制在消息页内；`window.open`、文件访问、原生权限不开放。
+   - 插件管理页明确提示：远程脚本可读取页面内容并发起网络请求，只应加载可信卡片。
+
+## 注入顺序
+
+1. 页面 `<head>` 先注入经典脚本：`window.__MIO__` 数据 + `tavern-bridge.js` 基础 API。
+2. 卡片自身的 HTML/CSS/脚本照旧在 body 中执行。
+3. 若 `tavern-helper` 开启，再注入卡片 `tavern_helper` 脚本（`type=module`），它们可使用步骤 1 的全局 API。
+4. 若 `mvu` 开启，桥接 `getChatMessages().data.stat_data` 指向 `Story.variables`。
+5. 若 `stscript` 开启，`triggerSlash` 走解释器；关闭时只保留 `/send`、`/setinput`、`/trigger` 三个安全命令。
+
+## 分页阅读里的注入范围（0.5.1）
+
+阅读页是一页一条消息、每页一个 WebView。卡片的 `tavern_helper` 脚本是**故事级** UI（引擎、悬浮控制台、事件监听），把它们挂到每一页会让每次翻页都重新 import CDN、重新初始化、重新弹 toast，并重复挂载悬浮层。
+
+因此：
+
+- 窄桥（`tavern-bridge.js` + `window.__MIO__`）仍在每页注入，历史页里卡片自带的 HTML/内联脚本照常可点击、可用 `triggerSlash`。
+- 卡片的 `tavern_helper` 模块脚本**只在带有卡片标记的页面**注入：该页消息正文里出现了内联 `<script>`，且不在流式生成中。纯文字正文页（包括最新一页）不挂载这些脚本，因此不会在正文页上重复弹「挂载完成」「版本不兼容」或复挂悬浮层。
+- `toastr` 按故事去重：App 把「这段故事最近 90 秒已经提示过的文案」通过 `recentToasts` 传给页面，重复文案不再弹第二遍（页面内的气泡与原生 Snackbar 都不再重复）。
+- `getTavernHelperVersion()` 上报 `3.4.17`。这是版本门槛用的兼容级别：MVU 运行时（MagVarUpdate）低于该版本会弹「版本不兼容」并可能跳过初始化，而它实际调用的接口本宿主已经提供。宿主仍然是常用子集实现，缺的接口会明确报错，不代表实现了 3.4.17 的全部 API。
+
+## 插件管理页
+
+设置 → 插件管理：
+
+- 卡片式列出四个内置插件：名称、版本、能力、开关、说明。
+- 远程素材插件附带网络警告；关闭后立即影响新打开的消息页。
+- 页面底部显示「插件为 App 内置兼容实现，不安装 SillyTavern 扩展」。
+- 不提供任意 URL 安装第三方扩展的入口；避免把未审计的扩展代码塞进宿主。
+
+## 数据与兼容
+
+- `Character.tavernHelperScripts`：保存卡片自带的 `tavern_helper` 脚本，导入导出保留；内置卡在升级时补齐。
+- `Settings.pluginStates`、`Settings.allowRemoteContent`：默认开启四项；用户关闭后持久化。
+- `Story.variables`：MVU 状态，跟会话走，不进 API 请求。
+- 旧数据默认值保持兼容，不使用 destructive migration。
+
+## 验收
+
+- 两张内置卡的面板图片（远程）在开启远程素材后正常显示；关闭后恢复离线占位。
+- 卡片 `tavern_helper` 脚本被注入并执行；控制台/日志能看到模块加载结果。
+- 面板 `triggerSlash('/send ...')`、`/setvar`、`/if` 管线可用；不支持的命令 toast 提示。
+- 设置 → 插件管理可开关四项；重启后状态保留。
+- 单元测试、`assembleRelease`、模拟器真实 DeepSeek 聊天通过。
+
+## 实现状态（0.5.0）
+
+- 插件管理页已落地：四张内置卡、开关持久化在 Settings.pluginStates，默认开启。
+- 远程素材插件开启时 CSP 允许 https:，WebView 不再 blockNetworkLoads；本地 mio.local 字体/图标仍由 App 提供；关闭后恢复原离线策略。
+- 卡片 tavern_helper.scripts 已保存到 Character.tavernHelperScripts，并在消息页以 type=module 注入；内置卡升级时补齐脚本。
+- 依赖宿主全局：jQuery、Vue 3、Zod（页面里同时挂 window.z 与 Zod 4 的 z.z 形态）、js-yaml、lodash 子集、TavernHelper / SillyTavern。
+- STscript 解释器覆盖上述常用命令和动态注册命令；/sendas、/sys、/comment、/delete 等会改写**当前消息页缓存**，不会持久化回 App 会话；需要持久化发送时请用 /send。
+- 已知限制：依赖 SillyTavern 父窗口、扩展管理页、JS-Slash-Runner 专用 iframe、远程 Workshop 的卡片仍可能提示 “Accessible SillyTavern parent window was not found”；这是宿主形态差异，不是脚本未加载。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。

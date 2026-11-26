@@ -72,6 +72,35 @@ class AiClientTest {
         assertEquals(listOf("你好", "你好，Mio"), chunks)
         assertEquals("/v1/chat/completions", server.takeRequest().path)
     }
+    @Test fun sseNullErrorIsNotTreatedAsFailure() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"半句\"}}]}\n\ndata: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"，完整\"}}]}\n\ndata: [DONE]\n\n"))
+        val chunks = mutableListOf<String>()
+        client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) { chunks += it }
+        assertEquals(listOf("半句", "半句，完整"), chunks)
+    }
+    @Test fun sseErrorKeepsPartialTextAndExplainsQuotaWithoutServerBody() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"已经收到的半句\"}}]}\n\ndata: {\"error\":{\"code\":\"insufficient_quota\",\"message\":\"secret-provider-detail\"}}\n\n"))
+        val chunks = mutableListOf<String>()
+        val error = runCatching { client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) { chunks += it } }.exceptionOrNull()?.message.orEmpty()
+        assertEquals(listOf("已经收到的半句"), chunks)
+        assertTrue(error.contains("额度"))
+        assertTrue(error.contains("已保留"))
+        assertFalse(error.contains("secret-provider-detail"))
+    }
+    @Test fun transientSseOverloadRetriesOnceBeforeAnyText() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"error\":{\"code\":\"capacity_saturated\",\"retryable\":true,\"retry_after_seconds\":0}}\n\n"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"}}]}\n\ndata: [DONE]\n\n"))
+        val chunks = mutableListOf<String>()
+        client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) { chunks += it }
+        assertEquals(listOf("重试成功"), chunks)
+        assertEquals(2, server.requestCount)
+    }
+    @Test fun persistentSseOverloadFailsWithRetryHint() = runBlocking {
+        repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"error\":{\"type\":\"context_length_exceeded\"}}\n\n")) }
+        val error = runCatching { client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) {} }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(error.contains("上下文"))
+        assertTrue(error.contains("重试"))
+    }
     @Test fun redirectsAreRejectedWithoutLeakingAuthorization() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://example.com/steal"))
         val result = runCatching { client.chat(Settings(baseUrl = url("/")), "test-key", listOf(ChatTurn("user", "hello"))) {} }

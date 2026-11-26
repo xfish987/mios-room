@@ -15,7 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -38,9 +38,11 @@ private sealed interface ChatEntry {
 internal fun ChatRoom(
     story: Story, character: Character, persona: Persona?, settings: Settings,
     live: String, generating: Boolean, draft: String, onDraft: (String) -> Unit,
+    chatMode: Boolean,
     onSend: () -> Unit, onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit,
     onMessage: (Message) -> Unit,
 ) {
+    val profile = settings.activeChatProfile()
     val messages = story.messages
     val list = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -55,10 +57,10 @@ internal fun ChatRoom(
         val last = tail ?: return@LaunchedEffect
         if (generating && last.status == "running") streamedIds[last.id] = true
     }
-    LaunchedEffect(tail?.id, tail?.text) {
+    LaunchedEffect(tail?.id, tail?.text, chatMode) {
         val last = tail ?: return@LaunchedEffect
         if (last.role != "assistant" || last.id in initialIds || streamedIds[last.id] == true) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
-        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = last.role != "user", seed = last.id.hashCode())
+        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = chatMode && last.role != "user", seed = last.id.hashCode(), dropNovelBlocks = chatMode)
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
         while (revealed < bubbles.size) {
@@ -69,14 +71,14 @@ internal fun ChatRoom(
         streamedIds[last.id] = true
     }
 
-    val entries = remember(messages, live, generating, revealed) {
+    val entries = remember(messages, live, generating, revealed, chatMode) {
         buildList {
             messages.forEachIndexed { index, message ->
                 val previous = messages.getOrNull(index - 1)
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
                 val text = if (streamed) live.ifBlank { message.text } else message.text
-                val bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = message.role != "user", seed = message.id.hashCode())
+                val bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = chatMode && message.role != "user", seed = message.id.hashCode(), dropNovelBlocks = chatMode)
                 val animating = !streamed && index == messages.lastIndex && message.role == "assistant" && message.id !in initialIds
                 val shown = if (animating) bubbles.take(revealed.coerceAtLeast(1)) else bubbles
                 shown.forEachIndexed { position, bubble ->
@@ -90,50 +92,67 @@ internal fun ChatRoom(
     }
     LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(entries.lastIndex) }
 
-    Column(Modifier.fillMaxSize().imePadding().background(Brush.verticalGradient(listOf(Color(0xFFFBF7FF), Color(0xFFF2E8F7), Color(0xFFFDF9FF))))) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Glyph("back", "返回最近聊天") }
-            Avatar(character, 36)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(character.name, fontFamily = RoomSerif, fontSize = 17.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (generating) "正在输入…" else "聊天模式 · $model", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val icon = chatTint(profile.iconColor, Ink)
+    val input = chatTint(profile.inputColor, Color.White)
+    Box(Modifier.fillMaxSize().background(chatTint(profile.backgroundColor, Paper))) {
+        val id = profile.backgroundId
+        ChatBackdropImage(
+            image = if (id == "avatar") character.avatarPng else settings.chatBackgrounds.firstOrNull { it.id == id }?.image,
+            builtin = if (id in listOf("mist", "window", "shelf", "night")) readingBackgroundResource(id) else null,
+            opacity = profile.backgroundAlpha.coerceIn(0f, 1f), modifier = Modifier.matchParentSize(),
+        )
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Glyph("back", "返回最近聊天", tint = icon) }
+                Avatar(character, 36)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(character.name, fontFamily = RoomSerif, fontSize = 17.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (generating) "正在输入…" else if (chatMode) "聊天模式 · $model" else "小说格式 · $model", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = icon) }
+                IconButton(onClick = onMenu) { Glyph("more", "故事菜单", tint = icon) }
             }
-            IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = Mauve.copy(alpha = .8f)) }
-            IconButton(onClick = onMenu) { Glyph("more", "故事菜单") }
-        }
-        HorizontalDivider(color = Mauve.copy(alpha = .15f), thickness = .7.dp)
-        if (entries.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("还没有消息。\n先发一句，${character.name} 会用自己的口吻回你。", fontFamily = RoomSerif, fontSize = 13.sp, lineHeight = 24.sp, color = Muted.copy(alpha = .8f))
-            }
-        } else {
-            LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-bubbles"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-                items(entries, key = { it.key }) { entry ->
-                    when (entry) {
-                        is ChatEntry.Stamp -> StampRow(entry.at)
-                        is ChatEntry.Bubble -> if (entry.mine) UserBubble(entry.text, entry.label) { onMessage(entry.message) } else CharacterBubble(character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
-                        is ChatEntry.Typing -> TypingRow()
+            HorizontalDivider(color = Mauve.copy(alpha = .15f), thickness = .7.dp)
+            if (entries.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text("还没有消息。\n先发一句，${character.name} 会用自己的口吻回你。", fontFamily = RoomSerif, fontSize = 13.sp, lineHeight = 24.sp, color = Muted.copy(alpha = .8f))
+                }
+            } else {
+                LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-bubbles"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    items(entries, key = { it.key }) { entry ->
+                        when (entry) {
+                            is ChatEntry.Stamp -> StampRow(entry.at)
+                            is ChatEntry.Bubble -> if (entry.mine) UserBubble(profile, entry.text, entry.label) { onMessage(entry.message) } else CharacterBubble(profile, character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
+                            is ChatEntry.Typing -> TypingRow()
+                        }
                     }
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextField(
-                value = draft, onValueChange = onDraft,
-                placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = Muted) }, maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (!generating && draft.isNotBlank()) { keyboard?.hide(); onSend() } }),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = Ink),
-                shape = RoundedCornerShape(22.dp),
-                colors = TextFieldDefaults.colors(focusedContainerColor = Color(0xB3FFFFFF), unfocusedContainerColor = Color(0x99FFFFFF), disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve)
-            )
-            IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = generating || draft.isNotBlank()) {
-                Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送")
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextField(
+                    value = draft, onValueChange = onDraft,
+                    placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = Muted) }, maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (!generating && draft.isNotBlank()) { keyboard?.hide(); onSend() } }),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = Ink),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = TextFieldDefaults.colors(focusedContainerColor = input, unfocusedContainerColor = input, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve)
+                )
+                val canSend = generating || draft.isNotBlank()
+                IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = canSend) {
+                    Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = if (canSend) icon else Color.Transparent)
+                }
             }
         }
     }
+}
+
+private fun chatTint(hex: String, fallback: Color): Color = try {
+    Color(android.graphics.Color.parseColor(hex))
+} catch (_: IllegalArgumentException) {
+    fallback
 }
 
 @Composable
@@ -146,7 +165,7 @@ private fun StampRow(at: Long) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun CharacterBubble(character: Character, text: String, showName: Boolean, label: String, onLongPress: () -> Unit) {
+private fun CharacterBubble(profile: ChatProfile, character: Character, text: String, showName: Boolean, label: String, onLongPress: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = if (showName) 16.dp else 0.dp)) { Avatar(character, 30) }
         Spacer(Modifier.width(8.dp))
@@ -155,9 +174,11 @@ private fun CharacterBubble(character: Character, text: String, showName: Boolea
             else if (showName) Text(character.name, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
             Surface(
                 shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
-                color = Color(0xF2FFFFFF), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCFFFFFF)),
+                color = chatTint(profile.characterBubbleColor, Color(0xF2FFFFFF)), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCFFFFFF)),
                 modifier = Modifier.combinedClickable(onClick = onLongPress, onLongClick = onLongPress)
-            ) { Text(text, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF3F3145)) }
+            ) { Text(text, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = profile.characterFontSize.sp, lineHeight = (profile.characterFontSize * 1.55f).sp,
+                fontFamily = if (profile.characterFontId == "serif") RoomSerif else FontFamily.SansSerif,
+                color = chatTint(profile.characterTextColor, Color(0xFF3F3145))) }
         }
         Spacer(Modifier.weight(1f))
     }
@@ -165,14 +186,16 @@ private fun CharacterBubble(character: Character, text: String, showName: Boolea
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun UserBubble(text: String, label: String, onPress: () -> Unit) {
+private fun UserBubble(profile: ChatProfile, text: String, label: String, onPress: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.End) {
         if (label.isNotBlank()) Text(label, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(end = 6.dp, top = 4.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
-            color = Color(0xF0DCC6EA), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB)),
+            color = chatTint(profile.userBubbleColor, Color(0xF0DCC6EA)), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB)),
             modifier = Modifier.combinedClickable(onClick = onPress, onLongClick = onPress)
-        ) { Text(text, modifier = Modifier.widthIn(max = 290.dp).padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 15.sp, lineHeight = 24.sp, color = Color(0xFF422C50)) }
+        ) { Text(text, modifier = Modifier.widthIn(max = 290.dp).padding(horizontal = 14.dp, vertical = 10.dp), fontSize = profile.userFontSize.sp, lineHeight = (profile.userFontSize * 1.55f).sp,
+                fontFamily = if (profile.userFontId == "serif") RoomSerif else FontFamily.SansSerif,
+                color = chatTint(profile.userTextColor, Color(0xFF422C50))) }
     }
 }
 
@@ -186,12 +209,3 @@ private fun TypingRow() {
         }
     }
 }
-
-
-
-
-
-
-
-
-

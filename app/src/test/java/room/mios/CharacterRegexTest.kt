@@ -63,6 +63,15 @@ class CharacterRegexTest {
         assertTrue(restored.characters.single().regexScripts.isEmpty())
     }
 
+    @Test fun chatCharacterFlagRoundTripsThroughCardAndBackup() {
+        val card = Character(name = "聊天卡", chatCharacter = true)
+        assertTrue(CharacterCards.read(CharacterCards.json(card).toByteArray()).chatCharacter)
+        assertFalse(CharacterCards.read(CharacterCards.json(Character(name = "故事卡")).toByteArray()).chatCharacter)
+        val backup = codec.decodeFromString<AppData>(codec.encodeToString(AppData(characters = listOf(card))))
+        assertTrue(backup.characters.single().chatCharacter)
+        assertFalse(codec.decodeFromString<AppData>("""{"characters":[{"id":"old","name":"Old"}]}""").characters.single().chatCharacter)
+    }
+
     @Test fun bundledMioStatusTagRendersCollapsiblePanel() {
         val mio = sampleData().characters.first { it.id == "mio" }
         assertTrue(mio.regexScripts.size >= 3)

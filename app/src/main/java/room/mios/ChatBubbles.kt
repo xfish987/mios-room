@@ -14,15 +14,36 @@ object ChatBubbles {
     private val legacyLine = Regex("^\\s*\\[\\s*(\\d{1,2})[:：](\\d{2})\\s*]\\s*(.+)$")
     private val closed = Regex("<msg>([\\s\\S]*?)</msg>", RegexOption.IGNORE_CASE)
     private val pauseTag = Regex("<pause(?:\\s+(long|\\d+(?:\\.\\d+)?))?\\s*/?>", RegexOption.IGNORE_CASE)
+    /** Preset-only blocks that must never become a chat bubble (action options, plot summary, asides, thinking). */
+    private val droppedTags = listOf("options", "summary", "comment", "think_nya", "report_nya", "think", "thought", "os", "background", "w2g")
+    private val droppedBlocks = droppedTags.map { Regex("<$it\\b[^>]*>[\\s\\S]*?</$it>", RegexOption.IGNORE_CASE) }
+    /** When chat format is off, keep the text inside novel-only blocks but drop their tags. */
+    private val novelWrappers = listOf(Regex("</?(?:options|option|summary|comment|background|thought|os|think_nya|report_nya|w2g)\\b[^>]*>", RegexOption.IGNORE_CASE))
+    private val controlTokens = Regex("<<<\\|catgodml\\|[^\\n]*?>>>|<\\|sep\\|>|<\\|merge\\|>\\s*")
     private val wrappers = listOf(
         Regex("</?msg>", RegexOption.IGNORE_CASE),
-        Regex("</?(story_plot|story_body|story_after_format|think|plan|story_scene|date|time|location|story_dx_setting|story_setting|story_history|writing_setting)>", RegexOption.IGNORE_CASE),
+        Regex("</?(game|story_plot|story_body|story_after_format|think|plan|story_scene|date|time|location|story_dx_setting|story_setting|story_history|writing_setting)>", RegexOption.IGNORE_CASE),
         Regex("<status\\s[^>]*/>", RegexOption.IGNORE_CASE),
-        Regex("<w2g>([\\s\\S]*?)</w2g>", RegexOption.IGNORE_CASE),
         Regex("<!--([\\s\\S]*?)-->", RegexOption.IGNORE_CASE),
     )
     private val fence = Regex("^```[a-zA-Z]*\\s*|\\s*```$")
     private val sentence = Regex("[^。！？!?…~～\\n]+[。！？!?…~～\\n]+|[^。！？!?…~～\\n]+$")
+    // Models sometimes put the stamp on its own line; join it with the message that follows.
+    private val lonelyStamped = Regex("(?m)^(\\s*\\[\\s*(?:(?:\\d{4})-)?\\d{1,2}-\\d{1,2}\\s+\\d{1,2}[:：]\\d{2}\\s*])\\s*\\n+\\s*(?=\\S)")
+    private val lonelyLegacy = Regex("(?m)^(\\s*\\[\\s*\\d{1,2}[:：]\\d{2}\\s*])\\s*\\n+\\s*(?=\\S)")
+
+    private fun joinLonelyStamps(text: String): String = lonelyLegacy.replace(lonelyStamped.replace(text, "$1 "), "$1 ")
+
+    /** While streaming, an excluded block may not be closed yet; hide it instead of flashing its contents. */
+    private fun suppressOpenBlocks(text: String): String {
+        var result = text
+        droppedTags.forEach { tag ->
+            val open = result.lastIndexOf("<$tag", ignoreCase = true)
+            val close = result.lastIndexOf("</$tag", ignoreCase = true)
+            if (open > close) result = result.substring(0, open)
+        }
+        return result
+    }
 
     private data class Stamp(val label: String, val absoluteMinutes: Int)
 
@@ -71,9 +92,16 @@ object ChatBubbles {
         }
     }
 
-    fun clean(raw: String): String {
+    fun clean(raw: String, dropNovelBlocks: Boolean = true, streaming: Boolean = false): String {
         var text = pauseTag.replace(raw, "")
-        wrappers.forEach { text = it.replace(text, if (it.pattern.startsWith("<w2g>")) "$1" else "") }
+        if (dropNovelBlocks) {
+            if (streaming) text = suppressOpenBlocks(text)
+            droppedBlocks.forEach { text = it.replace(text, "") }
+        } else {
+            novelWrappers.forEach { text = it.replace(text, "") }
+        }
+        text = controlTokens.replace(text, "")
+        wrappers.forEach { text = it.replace(text, "") }
         return text.trim().replace(fence, "").trim()
     }
 
@@ -108,14 +136,14 @@ object ChatBubbles {
         }
     }
 
-    private fun stamped(raw: String, seed: Int, split: Boolean): List<ChatBubble>? {
-        val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+    private fun stamped(raw: String, seed: Int, split: Boolean, streaming: Boolean): List<ChatBubble>? {
+        val lines = clean(raw, streaming = streaming).lines().map { it.trimEnd() }.filter { it.isNotBlank() }
         if (lines.isEmpty() || lines.none { stamp(it) != null }) return null
         val bubbles = mutableListOf<ChatBubble>()
         var previous: Stamp? = null
         lines.forEach { line ->
             val current = stamp(line)
-            val text = clean(contentOf(line))
+            val text = clean(contentOf(line), streaming = streaming)
             if (text.isBlank()) return@forEach
             val plan = if (split && lines.size == 1) bubblePlan(text, seed) else 1
             val parts = splitInto(text, plan, current?.label.orEmpty())
@@ -133,30 +161,31 @@ object ChatBubbles {
     }
 
     /** Bubbles from stamped lines first, then `<msg>` blocks, then a single (optionally split) paragraph. */
-    fun parse(raw: String, streaming: Boolean = false, splitLongReplies: Boolean = false, seed: Int = 0): List<ChatBubble> {
-        stamped(raw, seed, splitLongReplies)?.let { return it }
-        if (!raw.contains("<msg", ignoreCase = true)) {
-            val text = clean(raw)
-            if (text.isBlank()) return emptyList()
-            return if (splitLongReplies) splitInto(text, bubblePlan(text, seed)) else listOf(ChatBubble(text))
+    fun parse(raw: String, streaming: Boolean = false, splitLongReplies: Boolean = false, seed: Int = 0, dropNovelBlocks: Boolean = true): List<ChatBubble> {
+        val text = joinLonelyStamps(raw)
+        if (dropNovelBlocks) stamped(text, seed, splitLongReplies, streaming)?.let { return it }
+        if (!text.contains("<msg", ignoreCase = true)) {
+            val body = clean(text, dropNovelBlocks, streaming)
+            if (body.isBlank()) return emptyList()
+            return if (splitLongReplies) splitInto(body, bubblePlan(body, seed)) else listOf(ChatBubble(body))
         }
         val bubbles = mutableListOf<ChatBubble>()
         var cursor = 0
-        closed.findAll(raw).forEach { match ->
-            val between = raw.substring(cursor, match.range.first)
-            val text = clean(match.groupValues[1])
-            if (text.isNotBlank()) bubbles += ChatBubble(text, beat(between))
+        closed.findAll(text).forEach { match ->
+            val between = text.substring(cursor, match.range.first)
+            val body = clean(match.groupValues[1], dropNovelBlocks, streaming)
+            if (body.isNotBlank()) bubbles += ChatBubble(body, beat(between))
             cursor = match.range.last + 1
         }
-        val tail = raw.substring(cursor)
-        val open = clean(tail)
+        val tail = text.substring(cursor)
+        val open = clean(tail, dropNovelBlocks, streaming)
         if (open.isNotBlank()) bubbles += ChatBubble(open, beat(tail))
         if (bubbles.size == 1 && splitLongReplies && !streaming) return splitInto(bubbles.single().text, bubblePlan(bubbles.single().text, seed))
         return bubbles
     }
 
     /** One-line preview without protocol shells or stamp prefixes, for cards and lists. */
-    fun preview(raw: String): String = clean(raw)
+    fun preview(raw: String): String = clean(joinLonelyStamps(raw))
         .lines()
         .joinToString(" ") { line -> stampedLine.replace(legacyLine.replace(line, "$3"), "$6").trim() }
         .replace(Regex("\\s+"), " ")
