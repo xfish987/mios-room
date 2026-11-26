@@ -16,7 +16,7 @@
   - 《魔法少女》：最新回复页出现「✦ 卡片浮层」入口（`output/qa/0.5.2-01-latest-floating.png`）；点开后点悬浮球，GM 面板正常展开（`output/qa/0.5.2-02-card-panel.png`）；「收起卡片」后入口恢复（`output/qa/0.5.2-03-closed.png`）。
   - 翻页与重进故事未再出现每页重复加载；通知去重由 `CardSessionTest` 覆盖，实际 toast 3 秒自动消失，截图未捕获常驻文案。
   - 《道渊》：面板页正常；会话运行时加载 Workshop bootstrap、`/dymod` 注册、远程控制器与 `DaoyuanWorkshopAPI` 发布（debug 版 logcat 验证）。快照抓取仍报 `Workshop Tavern session character changed`；卡片没有可见的 Workshop 启动按钮，需 `/dymod` 触发。
-- 未验证 / 边界：实体手机；长会话与多卡并发；Workshop 的正则/脚本/世界书写回链路；`道渊小手机` 外链 CDN；远程 CDN 不可达时的降级观感。
+- 未验证 / 边界：实体手机；长会话与多卡并发；Workshop 的正则/脚本/世界书写回链路；`道渊小手机` 外链 CDN；远程 CDN 不可达时的降级观感。页面级内联脚本与故事级运行时不再共享 JS 上下文，依赖 `tavern_helper` 脚本直接挂在正文页全局变量上的卡片内联代码需要改为走窄桥/事件。
 
 ## 0.5.1 分页阅读：卡片脚本不再每页重跑（2026-11-26）
 

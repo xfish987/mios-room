@@ -109,4 +109,4 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - 卡片 tavern_helper.scripts 已保存到 Character.tavernHelperScripts，并在消息页以 type=module 注入；内置卡升级时补齐脚本。
 - 依赖宿主全局：jQuery、Vue 3、Zod（页面里同时挂 window.z 与 Zod 4 的 z.z 形态）、js-yaml、lodash 子集、TavernHelper / SillyTavern。
 - STscript 解释器覆盖上述常用命令和动态注册命令；/sendas、/sys、/comment、/delete 等会改写**当前消息页缓存**，不会持久化回 App 会话；需要持久化发送时请用 /send。
-- 已知限制（0.5.2）：Workshop 快照抓取仍会报 `Workshop Tavern session character changed`，正则/脚本/世界书写回未全部实现；《道渊》没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。`道渊小手机` 依赖的 GitHub/jsDelivr 外链运行时仍可能不可达。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。
+- 已知限制（0.5.2）：Workshop 快照抓取仍会报 `Workshop Tavern session character changed`，正则/脚本/世界书写回未全部实现；《道渊》没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。`道渊小手机` 依赖的 GitHub/jsDelivr 外链运行时仍可能不可达。页面级内联脚本与故事级运行时不再共享 JS 上下文，依赖正文页全局变量的卡片内联代码需要改为走窄桥/事件。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。
