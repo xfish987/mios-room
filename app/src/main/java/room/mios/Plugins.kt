@@ -1,5 +1,7 @@
 package room.mios
 
+import kotlinx.serialization.json.*
+
 data class PluginManifest(
     val id: String, val name: String, val version: String, val description: String,
     val capabilities: List<String>, val defaultEnabled: Boolean = true,
@@ -20,6 +22,24 @@ object PluginManifests {
         if (!enabled(settings, "tavern-helper")) emptyList() else character.tavernHelperScripts
             .filter { it.str("type") == "script" && it.bool("enabled", true) }
             .map { it.str("content") }.filter(String::isNotBlank)
+
+    /** Public script-tree shape used by Tavern Helper tools; content stays local to the session. */
+    fun cardScriptTrees(character: Character, settings: Settings): List<JsonObject> =
+        if (!enabled(settings, "tavern-helper")) emptyList() else character.tavernHelperScripts
+            .filter { it.str("type") == "script" && it.bool("enabled", true) }
+            .mapIndexed { index, script ->
+                buildJsonObject {
+                    put("id", script.str("id").ifBlank { "card-script-$index" })
+                    put("name", script.str("name").ifBlank { "卡片脚本 ${index + 1}" })
+                    put("type", "script")
+                    put("enabled", true)
+                    put("content", script.str("content"))
+                }
+            }
+
+    /** The story-level runtime mounts once per open story, not per page. */
+    fun sessionScripts(character: Character, settings: Settings): List<String> =
+        if (enabled(settings, "tavern-helper")) cardScripts(character, settings) else emptyList()
 
     /**
      * Card helper scripts are story-level UI: engines, floating consoles and event wiring.

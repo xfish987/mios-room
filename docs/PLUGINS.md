@@ -59,6 +59,25 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - `toastr` 按故事去重：App 把「这段故事最近 90 秒已经提示过的文案」通过 `recentToasts` 传给页面，重复文案不再弹第二遍（页面内的气泡与原生 Snackbar 都不再重复）。
 - `getTavernHelperVersion()` 上报 `3.4.17`。这是版本门槛用的兼容级别：MVU 运行时（MagVarUpdate）低于该版本会弹「版本不兼容」并可能跳过初始化，而它实际调用的接口本宿主已经提供。宿主仍然是常用子集实现，缺的接口会明确报错，不代表实现了 3.4.17 的全部 API。
 
+## 会话级卡片运行时（0.5.2）
+
+0.5.1 用「只在带卡片标记的页面挂载」避免翻页重跑，但纯文字页和最新回复页就再也看不到卡片悬浮 UI。0.5.2 改成故事级运行时：
+
+- 打开一段故事时只创建一个宿主 WebView：它持有 `SillyTavern`、`TavernHelper`、`#chat` 和会话数据。卡片的 `tavern_helper` 脚本在同源 runner iframe 中执行一次；runner 的父窗口就是宿主，因此 `window.parent.SillyTavern`、`#chat` 与父窗口检查成立。
+- 翻页、开关悬浮层不会重建脚本上下文；新消息与 MVU 变量通过 `window.__mioUpdate(data, events)` 推送，用户消息、完成回复、变量变化各只发一次事件。
+- 宿主页的 `MutationObserver` 检测卡片自己创建的可见悬浮元素；检测到后，最新回复页出现「✦ 卡片浮层」入口。打开后宿主 WebView 覆盖阅读器，显示卡片原有的悬浮球/面板；原生「收起卡片」按钮和系统返回键可关闭。宿主在收起时保持挂载（透明、禁用触摸），所以引擎与监听继续存活。
+- 通知按「进入一次故事」去重：`ToastLedger` 为每次进入生成令牌，同一条「挂载完成」在本次进入内只提示一次；退出后下一次进入重新允许。`toastr` 仍保留 90 秒兜底窗口用于没有入口令牌的窄桥页面。
+- 页面级窄桥继续按消息页注入，供卡片内嵌 HTML 面板使用；页面里未注册的斜杠命令可经 `MioHost.slash` 转交给故事级运行时（例如卡片面板调用 `/dymod`）。
+
+### 公共能力与 Workshop
+
+宿主补齐的是 SillyTavern 的公共契约，不是给《道渊》写专用分支：
+
+- 顶层与 `getContext()` 都暴露 `SlashCommandParser` / `SlashCommand` 构造函数形态（`commands`、`addCommandObject`、`fromProps`），`initializeGlobal(name, value)` 真正发布全局。
+- `#chat` 隐藏 DOM 节点、`getCurrentChatId`、`getCurrentCharacterId/Name`、`getCharWorldbookNames`、`setCurrentCharLorebooks`、`getWorldbookNames`、`loadWorldbook`、`createOrReplaceWorldbook`、脚本树与 `extensionPrompts`。
+- 本地提供 `https://mio.local/version` 与 `https://mio.local/api/worldinfo/get`（POST，返回当前角色的 ST 形状世界书）；开启远程素材时 `frame-src` 允许 `https:`，Workshop 的远程控制器 iframe 才能获得非 `null` 源并完成 `postMessage` 握手。
+- 已验证：Workshop bootstrap、`/dymod` 注册、远程控制器加载、`DaoyuanWorkshopAPI` 发布。仍有一项边界：Workshop 抓取快照时报告 `Workshop Tavern session character changed`，其正则/脚本/世界书写回链路尚未完整实现；《道渊》卡自身也没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。
+
 ## 插件管理页
 
 设置 → 插件管理：
@@ -90,4 +109,4 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - 卡片 tavern_helper.scripts 已保存到 Character.tavernHelperScripts，并在消息页以 type=module 注入；内置卡升级时补齐脚本。
 - 依赖宿主全局：jQuery、Vue 3、Zod（页面里同时挂 window.z 与 Zod 4 的 z.z 形态）、js-yaml、lodash 子集、TavernHelper / SillyTavern。
 - STscript 解释器覆盖上述常用命令和动态注册命令；/sendas、/sys、/comment、/delete 等会改写**当前消息页缓存**，不会持久化回 App 会话；需要持久化发送时请用 /send。
-- 已知限制：依赖 SillyTavern 父窗口、扩展管理页、JS-Slash-Runner 专用 iframe、远程 Workshop 的卡片仍可能提示 “Accessible SillyTavern parent window was not found”；这是宿主形态差异，不是脚本未加载。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。
+- 已知限制（0.5.2）：Workshop 快照抓取仍会报 `Workshop Tavern session character changed`，正则/脚本/世界书写回未全部实现；《道渊》没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。`道渊小手机` 依赖的 GitHub/jsDelivr 外链运行时仍可能不可达。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。

@@ -52,10 +52,10 @@ private class LocalReaderWebView(context: android.content.Context) : WebView(con
 
 // Font files are binary, file-backed resources and can be streamed just like raw resources.
 @SuppressLint("ResourceType")
-private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes id: Int) = resources.openRawResource(id)
+internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes id: Int) = resources.openRawResource(id)
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: () -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null) {
+@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: () -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val shim = remember(context) { runCatching { context.assets.open("tavern-bridge.js").bufferedReader().use { it.readText() } }.getOrDefault("") }
     val bridge = remember(bridgeJson, shim) {
@@ -72,6 +72,7 @@ private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes 
     val bridgeDraft by rememberUpdatedState(onBridgeDraft)
     val bridgeVariables by rememberUpdatedState(onBridgeVariables)
     val bridgeToast by rememberUpdatedState(onBridgeToast)
+    val bridgeSlash by rememberUpdatedState(onBridgeSlash)
     AndroidView(modifier = modifier, factory = { context ->
         LocalReaderWebView(context).apply {
             setBackgroundColor(AndroidColor.TRANSPARENT)
@@ -98,6 +99,7 @@ private fun android.content.Context.openReaderFont(@androidx.annotation.FontRes 
                 @android.webkit.JavascriptInterface fun regenerate() { post { bridgeSend?.invoke("") } }
                 @android.webkit.JavascriptInterface fun writeVariables(value: String?) { val json = value.orEmpty(); if (json.length in 2..4_000_000) post { bridgeVariables?.invoke(json) } }
                 @android.webkit.JavascriptInterface fun toast(value: String?) { val text = value.orEmpty().take(300); post { bridgeToast?.invoke(text) } }
+                @android.webkit.JavascriptInterface fun slash(value: String?) { val text = value.orEmpty(); if (text.length in 2..100_000) post { bridgeSlash?.invoke(text) } }
             }, "MioHost")
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true

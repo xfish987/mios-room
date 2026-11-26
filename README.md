@@ -2,6 +2,14 @@
 
 本地优先的原生 Android AIRP 阅读应用。Kotlin + Jetpack Compose，无 React、账号、自建服务端或遥测；仅消息正文使用受限本地 WebView 渲染 Markdown / HTML / CSS / JavaScript。只有用户调用 AI 功能时联网。
 
+## 0.5.2 会话级卡片运行时
+
+- 卡片 `tavern_helper` 脚本改为故事级宿主 + 同源 runner iframe，只执行一次；翻页不再重建引擎或重复 import。宿主提供 `#chat`、父窗口 `SillyTavern` / `TavernHelper` 与公共斜杠命令/世界书接口，`/dymod` 一类卡片命令可注册。
+- 新消息与 MVU 变量通过 `__mioUpdate` 推送给运行时；用户消息、完成回复、变量变化各只发一次事件。
+- 每次进入故事生成通知令牌，同一条「挂载完成」只提示一次；退出后下次进入重新允许。
+- 卡片自己创建的悬浮 UI 不再依赖正文内联脚本；最新回复页出现「✦ 卡片浮层」入口，打开后显示卡片原有悬浮面板，系统返回键或「收起卡片」关闭。
+- 公共能力推进 Workshop：bootstrap、`/dymod` 注册、远程控制器与 `DaoyuanWorkshopAPI` 发布可在模拟器完成；快照抓取仍报 `Workshop Tavern session character changed`，正则/脚本/世界书写回链路和卡片可见启动入口仍未完成。详见 `docs/PLUGINS.md`。
+
 ## 0.5.1 分页阅读不再重跑卡片脚本
 
 - 卡片的 `tavern_helper` 模块脚本只在带内联 `<script>` 的卡片页挂载（且不在流式生成中），纯文字正文页只保留窄桥；翻页不再重复拉 CDN、重复初始化引擎。

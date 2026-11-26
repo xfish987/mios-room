@@ -2,10 +2,62 @@
 (function () {
   "use strict";
   var D = window.__MIO__ || {};
+  var sessionParent;
+  try { if (window.parent !== window && window.parent.__MIO_SESSION__) sessionParent = window.parent; } catch (_) {}
+  if (sessionParent) {
+    var sharedNames = ["getChatMessages", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "setVariables", "insertOrAssignVariables", "deleteVariable", "Mvu", "MioMvu", "toastr", "triggerSlash", "_", "lodash", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "formatAsTavernRegexedString", "getModel", "sendMessage", "SillyTavern", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "getScriptId", "getvar", "setvar", "eventEmit", "eventRemoveListener", "getCurrentChatId", "getOneCharacter", "getRequestHeaders", "getScriptTrees", "replaceScriptTrees", "getExtensionPrompt", "setExtensionPrompt"];
+    sharedNames.forEach(function (name) {
+      Object.defineProperty(window, name, { configurable: true, get: function () { return sessionParent[name]; }, set: function (value) { sessionParent[name] = value; } });
+    });
+    window.getCurrentMessageId = function () {
+      return typeof D.messageIndex === "number" ? D.messageIndex : 0;
+    };
+    window.__mioParentUpdate = function (data) {
+      if (!data || typeof data !== "object") return;
+      D = data;
+      window.__MIO__ = data;
+    };
+    var subscriptions = [];
+    ["eventOn", "eventOnce"].forEach(function (name) {
+      window[name] = function () {
+        var subscription = sessionParent[name].apply(sessionParent, arguments);
+        if (subscription && typeof subscription.stop === "function") subscriptions.push(subscription);
+        return subscription;
+      };
+    });
+    window.eventMakeFirst = function () {
+      var method = sessionParent.eventMakeFirst || sessionParent.eventOn;
+      var subscription = method.apply(sessionParent, arguments);
+      if (subscription && typeof subscription.stop === "function") subscriptions.push(subscription);
+      return subscription;
+    };
+    window.addEventListener("unload", function () { subscriptions.forEach(function (subscription) { subscription.stop(); }); });
+    if (sessionParent.TavernHelper) {
+      window.TavernHelper = Object.create(sessionParent.TavernHelper);
+      window.TavernHelper.getCurrentMessageId = window.getCurrentMessageId;
+      window.TavernHelper.eventOn = window.eventOn;
+      window.TavernHelper.eventOnce = window.eventOnce;
+      window.TavernHelper.eventMakeFirst = window.eventMakeFirst;
+    }
+    return;
+  }
   function enabled(id) { return !D.plugins || D.plugins[id] !== false; }
   var messages = Array.isArray(D.messages) ? D.messages : [];
   var variables = enabled("mvu") && D.variables && typeof D.variables === "object" ? D.variables : {};
+  var worldbooks = {};
+  if (D.worldbook && typeof D.worldbook === "object") worldbooks["当前世界书"] = D.worldbook;
+  var currentWorldbook = Object.keys(worldbooks)[0] || "";
   var currentId = typeof D.messageIndex === "number" ? D.messageIndex : 0;
+  // SillyTavern clients locate a host by the chat DOM contract (`#chat`). Keep a hidden,
+  // inert container so tools that look for the public parent-window marker can attach.
+  try {
+    if (!document.getElementById("chat")) {
+      var chatRoot = document.createElement("div");
+      chatRoot.id = "chat";
+      chatRoot.style.cssText = "position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+      (document.body || document.documentElement).appendChild(chatRoot);
+    }
+  } catch (_) {}
   var dynamicCommands = Object.create(null);
   var EVENTS = {
     VARIABLE_UPDATE_STARTED: "mio:variable-update-started",
@@ -18,12 +70,19 @@
     try { if (window.MioHost && typeof window.MioHost[method] === "function") window.MioHost[method](value); } catch (e) {}
   }
   function emit(name, detail) {
-    try { document.dispatchEvent(new CustomEvent(name, { detail: detail || {}, bubbles: true })); } catch (e) {}
-    try { window.dispatchEvent(new CustomEvent(name, { detail: detail || {} })); } catch (e) {}
+    document.dispatchEvent(new CustomEvent(name, { detail: detail, bubbles: true }));
+    window.dispatchEvent(new CustomEvent(name, { detail: detail }));
   }
   function syncMessages() {
-    messages.forEach(function (item) { item.data = { stat_data: clone(variables) }; });
+    messages.forEach(function (item) {
+      item.data = { stat_data: clone(variables) };
+      // SillyTavern extensions read `chat[]` directly and expect its native field names.
+      item.mes = item.message;
+      item.is_user = item.role === "user";
+      item.send_date = item.time;
+    });
   }
+  syncMessages();
   function setVariables(value) {
     if (!enabled("mvu")) throw new Error("MVU 插件已关闭");
     var next = value && value.stat_data !== undefined ? value.stat_data : value;
@@ -81,6 +140,30 @@
   };
   window.deleteVariable = function (key) { if (!enabled("mvu")) throw new Error("MVU 插件已关闭"); if (key in variables) delete variables[key]; return setVariables(variables); };
 
+  // Tavern Helper exposes the card's script tree so tools can edit the Zod schema in place.
+  // This host keeps the tree in the running session; edits are not written back to the card.
+  var scriptTrees = Array.isArray(D.tavernScripts) ? clone(D.tavernScripts) : [];
+  function normalizeTree(tree) {
+    if (!tree || typeof tree !== "object") return null;
+    var out = clone(tree);
+    if (!out.id) out.id = "script-" + Math.random().toString(36).slice(2, 10);
+    if (out.type !== "folder") out.type = "script";
+    out.name = String(out.name || "");
+    out.content = String(out.content || "");
+    out.enabled = out.enabled !== false;
+    return out;
+  }
+  scriptTrees = scriptTrees.map(normalizeTree).filter(Boolean);
+  window.getScriptTrees = function () { return clone(scriptTrees); };
+  window.getScriptTree = function (id) { return clone(scriptTrees.find(function (tree) { return tree.id === id; }) || null); };
+  window.replaceScriptTrees = function (trees) {
+    if (!Array.isArray(trees)) throw new TypeError("replaceScriptTrees 需要脚本数组");
+    scriptTrees = trees.map(normalizeTree).filter(Boolean);
+    host("scripts", JSON.stringify(scriptTrees));
+    emit("mio:script-trees-changed", { scripts: clone(scriptTrees) });
+    return true;
+  };
+
   window.Mvu = {
     events: EVENTS,
     getMvuData: function () { return { stat_data: clone(variables) }; },
@@ -90,10 +173,33 @@
   };
   window.MioMvu = window.Mvu;
 
-  window.eventOn = function (name, handler) { document.addEventListener(name, handler); return { stop: function () { document.removeEventListener(name, handler); } }; };
-  window.eventOnce = function (name, handler) { document.addEventListener(name, handler, { once: true }); };
-  window.eventEmit = function (name, detail) { emit(name, detail); };
-  window.eventRemoveListener = function (name, handler) { document.removeEventListener(name, handler); };
+  var eventListeners = [];
+  function subscribe(name, handler, once) {
+    if (typeof handler !== "function") throw new TypeError("事件监听器必须是函数");
+    var entry = { name: name, handler: handler };
+    entry.listener = function (event) {
+      if (once) removeListener(entry);
+      var detail = event.detail;
+      return handler.apply(null, detail && detail.__mioEventArgs === true ? detail.args : [detail]);
+    };
+    eventListeners.push(entry);
+    document.addEventListener(name, entry.listener);
+    return { stop: function () { removeListener(entry); } };
+  }
+  function removeListener(entry) {
+    document.removeEventListener(entry.name, entry.listener);
+    var index = eventListeners.indexOf(entry);
+    if (index >= 0) eventListeners.splice(index, 1);
+  }
+  window.eventOn = function (name, handler) { return subscribe(name, handler, false); };
+  window.eventOnce = function (name, handler) { return subscribe(name, handler, true); };
+  window.eventEmit = function (name) {
+    var values = Array.prototype.slice.call(arguments, 1);
+    emit(name, values.length <= 1 ? values[0] : { __mioEventArgs: true, args: values });
+  };
+  window.eventRemoveListener = function (name, handler) {
+    eventListeners.slice().forEach(function (entry) { if (entry.name === name && entry.handler === handler) removeListener(entry); });
+  };
 
   // One message per page means a page the reader returns to is a fresh JS context. The native
   // side passes the status lines this story already showed, so flipping pages stays quiet.
@@ -197,7 +303,7 @@
     try {
       var commands = pipeline(String(source || ""));
       for (var raw of commands) {
-        var match = /^\/([a-z]+)(?:\s+([\s\S]*))?$/i.exec(raw);
+        var match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/i.exec(raw);
         if (!match) throw new Error("STscript: 无效命令 " + raw.slice(0, 40));
         var cmd = match[1].toLowerCase(), text = macro(match[2] || "", pipe);
         if (!enabled("stscript") && !["send", "setinput", "trigger"].includes(cmd)) throw new Error("STscript 插件已关闭：/" + cmd);
@@ -243,7 +349,10 @@
             for (var id of indexes(body || "latest")) if (messages[id]) await window.setChatMessage({ is_hidden: cmd === "hide" }, id); break;
           default:
             var dynamicCommand = dynamicCommands[cmd];
-            if (dynamicCommand && typeof dynamicCommand.callback === "function") { pipe = stringify(await dynamicCommand.callback(body, pipe)); break; }
+            if (dynamicCommand && typeof dynamicCommand.callback === "function") { pipe = stringify(await dynamicCommand.callback(o, body || stringify(pipe))); break; }
+            // Card panels can invoke commands registered by the story-level runtime. The page
+            // bridge cannot share JS globals with that runtime, so ask the native host to relay.
+            if (window.MioHost && typeof window.MioHost.slash === "function") { host("slash", raw); pipe = ""; break; }
             throw new Error("不支持的 STscript 命令：/" + cmd);
         }      }
       if (stack.length) throw new Error("STscript: 缺少 /endif");
@@ -321,53 +430,148 @@
 
   window.substitudeMacros = function (text) { return macro(text, ""); };
   window.getLastMessageId = function () { return messages.length - 1; };
-  window.getCharacter = function () { return clone(D.characterData || { name: D.character || "" }); };
-  window.getWorldbook = function () { return clone(D.worldbook || {}); };
-  window.getLorebookEntries = function () { return clone((D.worldbook || {}).entries || []); };
+  function stCharacter() {
+    var data = clone(D.characterData || {});
+    data.name = data.name || D.character || "";
+    data.description = data.description || "";
+    data.personality = data.personality || "";
+    data.scenario = data.scenario || "";
+    data.first_mes = data.first_mes || "";
+    data.mes_example = data.mes_example || "";
+    data.avatar = data.avatar || "none";
+    data.data = data.data && typeof data.data === "object" ? data.data : {};
+    return data;
+  }
+  window.getCharacter = function () { return stCharacter(); };
+  window.getOneCharacter = function () { return stCharacter(); };
+  window.getCurrentChatId = function () { return D.storyId || ""; };
+  window.getRequestHeaders = function () { return {}; };
+  window.getWorldbook = function (name) { return clone(worldbooks[name] || D.worldbook || {}); };
+  window.getWorldbookNames = function () { return Object.keys(worldbooks); };
+  window.loadWorldbook = function (name) { return Promise.resolve(clone(worldbooks[name] || {})); };
+  window.createOrReplaceWorldbook = function (name, data) { if (name) worldbooks[String(name)] = clone(data || {}); return Promise.resolve(true); };
+  window.getCurrentCharacterId = function () { return String((D.characterData && D.characterData.id) || D.character || "mio"); };
+  window.getCurrentCharacterName = function () { return D.character || ""; };
+  window.getCharWorldbookNames = function () { return { primary: Object.keys(worldbooks)[0] || "", additional: [] }; };
+  window.setCurrentCharLorebooks = function (lorebooks) { if (lorebooks && lorebooks.primary) currentWorldbook = String(lorebooks.primary); return Promise.resolve(); };
+  window.getLorebookEntries = function (name) {
+    var book = worldbooks[name] || worldbooks[currentWorldbook] || D.worldbook || {};
+    return clone(book.entries || []);
+  };
   window.formatAsTavernRegexedString = function () { throw new Error("不支持脚本内酒馆正则格式化；App 在展示阶段应用角色正则"); };
   window.getModel = function () { return D.model || ""; };
   window.sendMessage = function (text) { if (!String(text || "").trim()) throw new Error("消息不能为空"); host("send", String(text)); return Promise.resolve(); };
   var eventSource = { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit, removeListener: window.eventRemoveListener };
   var extensionSettings = {}; // Page-local stub, never claims to persist ST extension settings.
+  var extensionPrompts = {};
+  window.getExtensionPrompt = function (key) { return extensionPrompts[key]; };
+  window.setExtensionPrompt = function (key, value) { if (!safeKey(String(key))) throw new Error("无效扩展提示词名"); extensionPrompts[key] = value; return value; };
   window.SillyTavern = {
     chat: messages,
+    characters: [],
+    SlashCommandParser: SlashCommandParser,
+    SlashCommand: SlashCommand,
     getContext: function () { return {
-      chat: messages, characters: [window.getCharacter()], character: window.getCharacter(),
-      name1: D.user || "我", name2: D.character || "", chatId: D.storyId || "", characterId: 0,
+      chat: messages, characters: [stCharacter()], character: stCharacter(), getOneCharacter: window.getOneCharacter,
+      name1: D.user || "我", name2: D.character || "", chatId: D.storyId || "", characterId: 0, this_chid: 0,
+      getCurrentChatId: window.getCurrentChatId, getRequestHeaders: window.getRequestHeaders,
       eventSource: eventSource, eventTypes: EVENTS, extensionSettings: extensionSettings,
-      SlashCommandParser: slashParser, SlashCommand: { parser: slashParser, fromProps: function (props) { return props; } },
+      extensionPrompts: extensionPrompts, getExtensionPrompt: window.getExtensionPrompt, setExtensionPrompt: window.setExtensionPrompt,
+      SlashCommandParser: SlashCommandParser, SlashCommand: SlashCommand,
       registerSlashCommand: window.registerSlashCommand, getButtonEvent: window.getButtonEvent, readButtonEvent: window.readButtonEvent,
       initializeGlobal: window.initializeGlobal, getTavernVersion: window.getTavernVersion, getTavernHelperVersion: window.getTavernHelperVersion,
+      getScriptTrees: window.getScriptTrees, replaceScriptTrees: window.replaceScriptTrees,
+      selectCharacterById: function () { return Promise.resolve(); },
+      reloadCurrentChat: function () { return Promise.resolve(); },
+      saveWorldInfo: function () { return Promise.resolve({}); },
+      loadWorldInfo: function () { return Promise.resolve({}); },
+      reloadWorldInfoEditor: function () { return Promise.resolve(); },
+      updateWorldInfoList: function () { return Promise.resolve(); },
       saveSettingsDebounced: function () {},
       messageFormatting: function (text) { return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>"); }
     }; },
     eventSource: eventSource, eventTypes: EVENTS
   };
+  window.SillyTavern.characters = [stCharacter()];
+  // Some tools read the parser off the top-level SillyTavern object rather than getContext().
+  window.SillyTavern.SlashCommandParser = SlashCommandParser;
+  window.SillyTavern.SlashCommand = SlashCommand;
+  function SlashCommandParser() {}
+  function SlashCommand() {}
+  SlashCommandParser.commands = Object.create(null);
+  SlashCommandParser.addCommandObject = function (definition) { return window.registerSlashCommand(definition); };
+  SlashCommandParser.addCommand = function (name, callback, helpString) { return window.registerSlashCommand({ name: name, callback: callback, helpString: helpString }); };
+  SlashCommandParser.registerSlashCommand = function (definition) { return window.registerSlashCommand(definition); };
+  SlashCommand.fromProps = function (props) {
+    if (!props || typeof props !== "object") throw new TypeError("SlashCommand.fromProps 需要对象");
+    return props;
+  };
+  SlashCommand.parser = SlashCommandParser;
   window.registerSlashCommand = function (definition) {
-    if (!definition || !definition.name) throw new Error("registerSlashCommand 需要 name");
-    dynamicCommands[String(definition.name).toLowerCase()] = definition;
+    if (!definition || !definition.name || typeof definition.callback !== "function") throw new Error("registerSlashCommand 需要 name 和 callback");
+    var names = [definition.name].concat(definition.aliases || []);
+    names.forEach(function (name) {
+      if (!/^[\w-]+$/.test(String(name))) throw new Error("无效的斜杠命令名：" + name);
+    });
+    names.forEach(function (name) {
+      var key = String(name).toLowerCase();
+      dynamicCommands[key] = definition;
+      SlashCommandParser.commands[key] = definition;
+    });
     return definition.name;
   };
+  window.eventMakeFirst = window.eventOn;
   window.getButtonEvent = function (name) { return "mio:button:" + String(name || "default"); };
   window.readButtonEvent = function (name) { return "mio:button:" + String(name || "default"); };
-  window.initializeGlobal = function () { return window; };
+  window.initializeGlobal = function (name, value) {
+    if (typeof name === "string" && name) window[name] = value;
+    return window;
+  };
   window.getTavernVersion = function () { return "1.13.0"; };
   // Cards gate features on the Tavern Helper version. The MVU runtime (MagVarUpdate) refuses
   // anything below 3.4.17 with a "版本不兼容" toast, yet the API surface it uses is the one this
   // host already provides, so report the level the bridge is compatible with.
   window.getTavernHelperVersion = function () { return "3.4.17"; };
   window.getScriptId = function () { return "mio-card"; };
-  var slashParser = {
-    commands: dynamicCommands,
-    addCommandObject: function (definition) { return window.registerSlashCommand(definition); },
-    addCommand: function (name, callback, helpString) { return window.registerSlashCommand({ name: name, callback: callback, helpString: helpString }); },
-    registerSlashCommand: function (definition) { return window.registerSlashCommand(definition); }
-  };
-  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion"];
+  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getOneCharacter", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "getCurrentChatId", "getRequestHeaders", "getScriptTrees", "getScriptTree", "replaceScriptTrees", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventMakeFirst", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion"];
   window.TavernHelper = {};
   helperNames.forEach(function (name) { window.TavernHelper[name] = window[name]; });
   window.getvar = function (key) { return enabled("mvu") ? clone(variables[key]) : undefined; };
   window.setvar = function (key, value) { if (!enabled("mvu")) throw new Error("MVU 插件已关闭"); if (!safeKey(key)) throw new Error("无效变量名"); variables[key] = value; return setVariables(variables); };
+  window.__MIO_SESSION__ = true;
+  window.__mioUpdate = function (data, events) {
+    if (!data || typeof data !== "object") throw new TypeError("会话更新需要数据对象");
+    if (Array.isArray(events)) events.forEach(function (event) {
+      if (!event || (event.type !== "sent" && event.type !== "received") || !Number.isInteger(event.messageId)) throw new Error("无效的消息事件");
+    });
+    var previousCount = messages.length;
+    var oldVariables = JSON.stringify(variables);
+    var nextMessages = Array.isArray(data.messages) ? clone(data.messages) : [];
+    D = data;
+    window.__MIO__ = data;
+    try {
+      Array.prototype.forEach.call(document.querySelectorAll("iframe"), function (frame) {
+        try { if (frame.contentWindow && typeof frame.contentWindow.__mioParentUpdate === "function") frame.contentWindow.__mioParentUpdate(data); } catch (_) {}
+      });
+    } catch (_) {}
+    messages.splice(0, messages.length);
+    nextMessages.forEach(function (message) { messages.push(message); });
+    currentId = typeof data.messageIndex === "number" ? data.messageIndex : 0;
+    variables = enabled("mvu") && data.variables && typeof data.variables === "object" ? clone(data.variables) : {};
+    if (Array.isArray(data.tavernScripts)) scriptTrees = data.tavernScripts.map(normalizeTree).filter(Boolean);
+    syncMessages();
+    if (oldVariables !== JSON.stringify(variables) && enabled("mvu")) emit(EVENTS.VARIABLE_UPDATE_ENDED, { stat_data: clone(variables) });
+    if (Array.isArray(events)) {
+      events.forEach(function (event) {
+        emit(event.type === "sent" ? EVENTS.MESSAGE_SENT : EVENTS.MESSAGE_RECEIVED, event.messageId);
+      });
+    } else {
+      for (var index = previousCount; index < messages.length; index++) {
+        if (messages[index].role === "user") emit(EVENTS.MESSAGE_SENT, index);
+        else if (messages[index].role === "assistant") emit(EVENTS.MESSAGE_RECEIVED, index);
+      }
+    }
+  };
   if (!enabled("mvu")) { delete window.Mvu; delete window.MioMvu; }
   if (!enabled("tavern-helper")) {
     delete window.TavernHelper; delete window.SillyTavern;
@@ -393,7 +597,6 @@
         if (id === "send_but") node.addEventListener("click", function () { var text = area.value; if (text) { host("send", text); area.value = ""; } });
         document.body.appendChild(node);
       });
-      emit(EVENTS.MESSAGE_RECEIVED, { message_id: currentId });
     } catch (e) {}
   });
 })();

@@ -3,20 +3,26 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync('app/src/main/assets/tavern-bridge.js', 'utf8');
-function load(plugins = {}, recentToasts = []) {
-  const calls = [], listeners = new Map();
+function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
+  const calls = [], listeners = new Map(), windowListeners = new Map();
   const document = {
     addEventListener(name, fn, options) { const list = listeners.get(name) || []; list.push({ fn, once: options?.once }); listeners.set(name, list); },
     removeEventListener(name, fn) { listeners.set(name, (listeners.get(name) || []).filter(x => x.fn !== fn)); },
     dispatchEvent(e) { for (const item of [...(listeners.get(e.type) || [])]) { item.fn(e); if (item.once) this.removeEventListener(e.type, item.fn); } },
     getElementById() { return null; }, // Toast DOM creation falls back to the narrow native toast.
+    createElement() { return { style: {}, appendChild() {}, addEventListener() {}, setAttribute() {}, id: '' }; },
+    documentElement: { appendChild() {} },
   };
+  const hostMethods = ['send', 'draft', 'regenerate', 'writeVariables', 'toast'];
+  if (relay) hostMethods.push('slash');
   const context = { document, setTimeout: fn => fn(), CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     __MIO__: { plugins, recentToasts, variables: {}, messages: [{ message_id: 0, role: 'assistant', message: 'hello' }], user: 'Player', character: 'Mio', model: 'local-test' },
-    MioHost: Object.fromEntries(['send', 'draft', 'regenerate', 'writeVariables', 'toast'].map(key => [key, value => calls.push([key, value])])),
-    dispatchEvent() {},
+    MioHost: Object.fromEntries(hostMethods.map(key => [key, value => calls.push([key, value])])),
+    addEventListener(name, fn) { const list = windowListeners.get(name) || []; list.push(fn); windowListeners.set(name, list); },
+    dispatchEvent(event) { for (const fn of windowListeners.get(event.type) || []) fn(event); },
   };
   context.window = context;
+  context.parent = parent || context;
   vm.createContext(context); vm.runInContext(source, context);
   return { w: context, calls };
 }
@@ -47,6 +53,84 @@ function load(plugins = {}, recentToasts = []) {
   await assert.rejects(w.triggerSlash('/setvar __proto__=bad'), /无效/);
   assert.equal(w.getModel(), 'local-test');
   assert.equal(w.SillyTavern.getContext().characters[0].name, 'Mio');
+  assert.equal(w.getOneCharacter().name, 'Mio');
+  assert.equal(typeof w.eventMakeFirst, 'function');
+  assert.equal(typeof w.SillyTavern.getContext().SlashCommandParser, 'function');
+  assert.equal(typeof w.SillyTavern.getContext().SlashCommand.fromProps, 'function');
+  w.SillyTavern.getContext().SlashCommandParser.addCommandObject({ name: 'public-command', callback: () => 'public-ok' });
+  assert.equal(await w.triggerSlash('/public-command'), 'public-ok');
+  assert.equal(w.getExtensionPrompt('missing'), undefined);
+  w.setExtensionPrompt('state', { enabled: true });
+  assert.equal(w.SillyTavern.getContext().extensionPrompts.state.enabled, true);
+  w.initializeGlobal('WorkshopTestAPI', { ok: true });
+  assert.equal(w.WorkshopTestAPI.ok, true);
+  assert.equal(w.getCurrentCharacterId(), 'Mio');
+  assert.equal(JSON.stringify(w.getCharWorldbookNames()), JSON.stringify({ primary: '', additional: [] }));
+  assert.equal(typeof w.getWorldbookNames, 'function');
+  w.replaceScriptTrees([{ name: 'Zod', content: 'z.object({})' }]);
+  assert.equal(w.getScriptTrees()[0].name, 'Zod');
+  assert.equal(w.getScriptTrees()[0].content, 'z.object({})');
+  assert.ok(w.getScriptTrees()[0].id);
+  const relay = load({}, [], null, true);
+  assert.equal(await relay.w.triggerSlash('/dymod'), '');
+  assert.deepEqual(relay.calls.filter(x => x[0] === 'slash').at(-1), ['slash', '/dymod']);
+  const received = [];
+  const handler = (...values) => received.push(values);
+  const subscription = w.eventOn(w.Mvu.events.VARIABLE_UPDATE_ENDED, handler);
+  await w.replaceVariables({ stat_data: { score: 9 } });
+  assert.equal(received[0][0].stat_data.score, 9);
+  w.eventRemoveListener(w.Mvu.events.VARIABLE_UPDATE_ENDED, handler);
+  await w.replaceVariables({ stat_data: { score: 10 } });
+  assert.equal(received.length, 1);
+  subscription.stop();
+  let once = 0;
+  w.eventOnce('custom', (first, second) => { once++; assert.equal(first, false); assert.equal(second, 0); });
+  w.eventEmit('custom', false, 0);
+  w.eventEmit('custom', true, 1);
+  assert.equal(once, 1);
+  let dynamicArgs;
+  w.registerSlashCommand({ name: 'dymod', aliases: ['dynamic-test'], callback: async (named, text) => { dynamicArgs = [named, text]; return 'registered'; } });
+  assert.equal(await w.triggerSlash('/dynamic-test action=load "demo value"'), 'registered');
+  assert.equal(dynamicArgs[0].action, 'load');
+  assert.equal(dynamicArgs[1], 'demo value');
+  assert.equal(await w.triggerSlash('/pass input | /dymod'), 'registered');
+  assert.equal(dynamicArgs[1], 'input');
+  assert.throws(() => w.registerSlashCommand({ name: 'missing-callback' }), /callback/);
+  await assert.rejects(load().w.triggerSlash('/dymod'), /不支持/);
+  const session = load();
+  const events = [];
+  const chatReference = session.w.SillyTavern.getContext().chat;
+  session.w.eventOn(session.w.SillyTavern.eventTypes.MESSAGE_SENT, id => events.push(['sent', id]));
+  session.w.eventOn(session.w.SillyTavern.eventTypes.MESSAGE_RECEIVED, id => events.push(['received', id]));
+  const snapshot = { ...session.w.__MIO__, messageIndex: 1, variables: { score: 12 }, messages: [
+    { message_id: 0, role: 'assistant', message: 'hello' },
+    { message_id: 1, role: 'user', message: 'question' },
+    { message_id: 2, role: 'assistant', message: 'answer' },
+  ] };
+  session.w.__mioUpdate(snapshot);
+  assert.equal(session.w.SillyTavern.getContext().chat, chatReference);
+  assert.equal(chatReference.length, 3);
+  assert.equal(session.w.getVariables().score, 12);
+  assert.deepEqual(events, [['sent', 1], ['received', 2]]);
+  session.w.__mioUpdate({ ...snapshot, messageIndex: 0 });
+  assert.equal(events.length, 2);
+  session.w.__mioUpdate(snapshot, [{ type: 'received', messageId: 2 }]);
+  assert.deepEqual(events.at(-1), ['received', 2]);
+  assert.throws(() => session.w.__mioUpdate(snapshot, [{ type: 'bad', messageId: 0 }]), /无效/);
+  const child = load({}, [], session.w).w;
+  child.__MIO__.messageIndex = 2;
+  assert.equal(child.getCurrentMessageId(), 2);
+  assert.equal(child.TavernHelper.getCurrentMessageId(), 2);
+  assert.equal(child.Mvu, session.w.Mvu);
+  assert.equal(child.getVariables().score, 12);
+  child.registerSlashCommand({ name: 'shared', callback: () => 'ok' });
+  assert.equal(await session.w.triggerSlash('/shared'), 'ok');
+  let childEvents = 0;
+  child.eventOn('child-event', () => childEvents++);
+  session.w.eventEmit('child-event');
+  child.dispatchEvent({ type: 'unload' });
+  session.w.eventEmit('child-event');
+  assert.equal(childEvents, 1);
   assert.doesNotThrow(() => w.SillyTavern.getContext().saveSettingsDebounced());
   assert.throws(() => w.formatAsTavernRegexedString('text'), /不支持/);
   const disabled = load({ mvu: false, stscript: false, 'tavern-helper': false }).w;

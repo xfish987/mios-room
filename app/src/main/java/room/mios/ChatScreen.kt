@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
@@ -173,6 +174,29 @@ import kotlinx.coroutines.launch
     val pager = rememberPagerState(initialPage = messages.lastIndex.coerceAtLeast(0), pageCount = { messages.size.coerceAtLeast(1) })
     val scope = rememberCoroutineScope()
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val entry = remember(story.id) { ToastLedger.beginEntry(story.id) }
+    DisposableEffect(entry) { onDispose { ToastLedger.endEntry(entry) } }
+    val cardScripts = remember(character.id, character.tavernHelperScripts, settings.pluginStates) { PluginManifests.sessionScripts(character, settings) }
+    val allowRemote = PluginManifests.enabled(settings, "remote-assets")
+    var sessionOpen by rememberSaveable(story.id) { mutableStateOf(false) }
+    var hasFloatingUi by remember(story.id) { mutableStateOf(false) }
+    var sessionView by remember { mutableStateOf<CardSessionWebView?>(null) }
+    var pendingRelay by remember(story.id) { mutableStateOf(false) }
+    val lastMessage = messages.lastOrNull()
+    val stableTextKey = if (lastMessage?.status == "running") 0 else (lastMessage?.text?.hashCode() ?: 0)
+    val sessionJson = remember(story.id, messages.size, lastMessage?.status, stableTextKey, story.variables, pager.currentPage, character.id, settings) {
+        TavernBridge.sessionJson(story, character, persona, settings, pager.currentPage)
+    }
+    val sessionUpdateJson = remember(story.id, messages.size, lastMessage?.status, stableTextKey, story.variables, pager.currentPage, character.id, settings) {
+        TavernBridge.sessionJson(story, character, persona, settings, pager.currentPage, includeScripts = false)
+    }
+    var messageStates by remember(story.id) { mutableStateOf(CardSession.states(messages)) }
+    var sessionEvents by remember(story.id) { mutableStateOf("[]") }
+    LaunchedEffect(messages.size, lastMessage?.status) {
+        val events = CardSession.events(messageStates, messages)
+        messageStates = CardSession.states(messages)
+        if (events.isNotEmpty()) sessionEvents = CardSession.eventsJson(events)
+    }
     var directory by rememberSaveable(story.id) { mutableStateOf(false) }
     var immersive by rememberSaveable(story.id) { mutableStateOf(false) }
     BackHandler(enabled = immersive) { immersive = false }
@@ -219,7 +243,10 @@ import kotlinx.coroutines.launch
                     val byPreset = TavernRegex.apply(text, preset.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
                     TavernRegex.apply(byPreset, character.regexScripts, placement, true, depth, edited = message.edited, macros = macros)
                 }
-                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating, story = story, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast)
+                BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating, story = story, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast, onBridgeSlash = { raw ->
+                    pendingRelay = true
+                    sessionView?.evaluateJavascript("window.triggerSlash(" + org.json.JSONObject.quote(raw) + ").catch(function(e){})", null)
+                })
             }
         }
         AnimatedVisibility(visible = !immersive, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
@@ -246,6 +273,42 @@ import kotlinx.coroutines.launch
     }
     }
     }
+    if (cardScripts.isNotEmpty()) {
+        key(character.id, cardScripts.hashCode()) {
+            CardSessionHost(
+                bridgeJson = sessionJson,
+                scripts = cardScripts,
+                allowRemote = allowRemote,
+                updateJson = sessionUpdateJson,
+                eventsJson = sessionEvents,
+                worldbookJson = remember(character.id, character.book) { TavernBridge.worldbookJson(character) },
+                modifier = Modifier.fillMaxSize().alpha(if (sessionOpen) 1f else 0f).testTag("card-session-host"),
+                interactive = sessionOpen,
+                onFloating = { visible ->
+                    hasFloatingUi = visible
+                    if (visible && pendingRelay) { pendingRelay = false; sessionOpen = true }
+                },
+                onToast = { text -> onBridgeToast?.invoke(text) },
+                onBridgeSend = onBridgeSend,
+                onBridgeDraft = onBridgeDraft,
+                onBridgeVariables = onBridgeVariables,
+                onEventsConsumed = { sessionEvents = "[]" },
+                onClose = { sessionOpen = false },
+                onReady = { sessionView = it },
+            )
+        }
+        if (hasFloatingUi && !sessionOpen && pager.currentPage == messages.lastIndex) {
+            Surface(
+                onClick = { sessionOpen = true },
+                shape = CircleShape, color = Lilac, shadowElevation = 8.dp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 104.dp).size(48.dp)
+                    .testTag("card-session-toggle").semantics { contentDescription = "打开卡片浮层" },
+            ) { Box(contentAlignment = Alignment.Center) { Text("✦", fontSize = 20.sp, color = Ink) } }
+        }
+        if (sessionOpen) {
+            BackHandler { sessionOpen = false }
+        }
+    }
     }
     if (directory) ModalBottomSheet(onDismissRequest = { directory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
@@ -270,10 +333,8 @@ import kotlinx.coroutines.launch
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false, generating: Boolean = false, story: Story? = null, onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null) {
+@Composable internal fun BookMessagePage(message: Message, readable: String, character: Character, persona: Persona?, settings: Settings, raw: String, onMessage: (Message) -> Unit, onChoice: (String) -> Unit, onFlip: (Int) -> Unit = {}, onReadingTap: () -> Unit = {}, immersive: Boolean = false, generating: Boolean = false, story: Story? = null, onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null) {
     val profile = settings.activeReadingProfile()
-    val hasCardMarkup = raw.contains("<script", ignoreCase = true) || readable.contains("<script", ignoreCase = true)
-    val pluginScripts = if (story != null) PluginManifests.mountsCardScripts(character, settings, hasCardMarkup, generating && message.status == "running") else emptyList()
     val bridgeJson = remember(story, message, generating, character, persona, settings) {
         if (story == null || (generating && message.status == "running")) "" else TavernBridge.json(story, message, character, persona, settings)
     }
@@ -313,7 +374,7 @@ import kotlinx.coroutines.launch
             }
             }
             }
-            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running" && generating, allowRemote = story != null && PluginManifests.enabled(settings, "remote-assets"), moduleScripts = pluginScripts, bridgeJson = bridgeJson, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast)
+            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { onMessage(message) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running" && generating, allowRemote = story != null && PluginManifests.enabled(settings, "remote-assets"), moduleScripts = emptyList(), bridgeJson = bridgeJson, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast, onBridgeSlash = onBridgeSlash)
 
             if (!user && !immersive) {
                 val choices = remember(raw) { Regex("<w2g>([\\s\\S]*?)</w2g>").find(raw)?.groupValues?.get(1)?.lines()?.map(String::trim)?.filter(String::isNotBlank).orEmpty() }

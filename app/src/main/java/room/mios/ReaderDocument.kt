@@ -42,7 +42,7 @@ object ReaderDocument {
     private val parser = Parser.builder().extensions(extensions).build()
     private val renderer = HtmlRenderer.builder().extensions(extensions).softbreak("<br>").nodeRendererFactory { context -> EmbeddedCodeRenderer(context) }.build()
 
-    fun html(text: String, profile: ReadingProfile, bridgeScript: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList()): String {
+    fun html(text: String, profile: ReadingProfile, bridgeScript: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), frameSources: String = "'none'", bodyHtml: String = ""): String {
         val localStyles = """https://cdnjs.cloudflare.com/ajax/libs/font-awesome/[\d.]+/css/all\.min\.css""".toRegex()
         val source = localStyles.replace(text, "https://mio.local/assets/fontawesome/css/all.min.css")
         val document = Jsoup.parse(renderer.render(parser.parse(source)))
@@ -81,7 +81,7 @@ object ReaderDocument {
         document.head().prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1, maximum-scale=1")
         document.head().prependElement("meta").attr("charset", "utf-8")
         val remote = if (allowRemote) " https:" else ""
-        document.head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob: https://mio.local$remote; style-src 'unsafe-inline' https://mio.local$remote; img-src data: blob: https://mio.local$remote; font-src data: https://mio.local$remote; media-src data: blob:$remote; connect-src data: blob:$remote; worker-src data: blob:$remote; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'")
+        document.head().prependElement("meta").attr("http-equiv", "Content-Security-Policy").attr("content", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob: https://mio.local$remote; style-src 'unsafe-inline' https://mio.local$remote; img-src data: blob: https://mio.local$remote; font-src data: https://mio.local$remote; media-src data: blob:$remote; connect-src data: blob:$remote; worker-src data: blob:$remote; frame-src $frameSources; object-src 'none'; form-action 'none'; base-uri 'none'")
         val family = if (profile.fontId == "sans") "sans-serif" else "'RoomReader',serif"
         val fontCss = if (profile.fontId == "serif") """
             @font-face{font-family:RoomReader;src:url('https://mio.local/font/extralight');font-weight:100 200;}
@@ -145,7 +145,8 @@ object ReaderDocument {
             if (source.contains("start-screen")) document.body().addClass("mio-fullscreen-panel")
             document.body().appendElement("style").attr("id", "mio-panel-viewport").appendText("html,body{min-height:100vh;}body.mio-fullscreen-panel{height:auto !important;min-height:100vh !important;overflow:auto !important;}#start-screen.screen{position:relative !important;top:auto !important;left:auto !important;transform:none !important;margin:16px auto !important;}")
         }
-        return document.outerHtml()
+        if (bodyHtml.isNotBlank()) document.body().append(bodyHtml)
+        return "<!doctype html>\n" + document.outerHtml()
     }
 
     private fun baseTypography(profile: ReadingProfile, family: String): String = """

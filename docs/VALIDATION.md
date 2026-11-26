@@ -1,5 +1,23 @@
 # 开发预览验收
 
+## 0.5.2 会话级卡片运行时与 Workshop 公共能力（2026-11-26）
+
+- 实现：阅读器每段故事只创建一个卡片宿主 WebView；宿主持有 `#chat`、`SillyTavern` / `TavernHelper`，同源 runner iframe 执行卡片 `tavern_helper` 脚本。翻页、打开/收起悬浮层不重建脚本上下文。
+- 会话更新：`__mioUpdate(data, events)` 推送消息与 MVU 变量；`CardSession.events()` 按消息 id 去重，新用户消息只发 `sent`，完成回复只发一次 `received`，流式占位不会提前触发。
+- 通知：`ToastLedger` 改为「故事 + 进入令牌」维度；同一进入内同文案只记录一次，退出时清理，下一次进入重新允许。无令牌的窄桥页面仍使用 90 秒兜底窗口。
+- 悬浮 UI：宿主用 `MutationObserver` 检测卡片自己创建的可见元素；最新回复页显示「✦ 卡片浮层」入口。打开后宿主覆盖阅读器，显示卡片原有悬浮球/面板；原生「收起卡片」按钮与系统返回键关闭。收起时 WebView 透明且禁用触摸，JS 上下文继续存活。
+- 页面级脚本：移除按页面挂载 `tavern_helper` 模块脚本的逻辑；页面窄桥保留，未注册的斜杠命令经 `MioHost.slash` 转交故事级运行时。
+- Workshop 公共能力：补齐顶层/`getContext()` 的 `SlashCommandParser` / `SlashCommand`（函数形态、`commands`、`addCommandObject`、`fromProps`）、`#chat`、`initializeGlobal(name, value)`、`getCurrentChatId`、`getCurrentCharacterId/Name`、世界书读写、脚本树、`extensionPrompts` 与持久化空实现；本地提供 `/version`、`/api/worldinfo/get`；开启远程素材时 `frame-src` 放行 `https:`。
+- 单元测试：`.\gradlew.bat --no-daemon :app:testDebugUnitTest` 通过，186 项 / 0 失败。新增 `CardSessionTest` 5 项（事件去重、宿主/runner 文档契约、会话脚本树与通知令牌、entry ledger、故事级脚本列表）。
+- 桥测试：`node scripts/test-tavern-bridge.cjs` 通过；新增公共 API、`initializeGlobal`、脚本树、`/dymod` 转交断言。
+- 构建：`.\scripts\build-release.ps1 -LocalSigning` 通过：186 项单测、`assembleRelease`、`lintRelease`（0 errors / 40 warnings）；v2 签名通过，证书 SHA-256 与前序版本一致 `82d7121a…142e`。
+- 交付包：`release/mios-room-0.5.2-release.apk`，91,378,662 字节，SHA-256 `51f61dbb900469da926acbdb5997129543b66a31a2668373b9e704d07619702c`。
+- 模拟器（emulator-5554，Android 36，release 版 0.5.2 / versionCode 26）：
+  - 《魔法少女》：最新回复页出现「✦ 卡片浮层」入口（`output/qa/0.5.2-01-latest-floating.png`）；点开后点悬浮球，GM 面板正常展开（`output/qa/0.5.2-02-card-panel.png`）；「收起卡片」后入口恢复（`output/qa/0.5.2-03-closed.png`）。
+  - 翻页与重进故事未再出现每页重复加载；通知去重由 `CardSessionTest` 覆盖，实际 toast 3 秒自动消失，截图未捕获常驻文案。
+  - 《道渊》：面板页正常；会话运行时加载 Workshop bootstrap、`/dymod` 注册、远程控制器与 `DaoyuanWorkshopAPI` 发布（debug 版 logcat 验证）。快照抓取仍报 `Workshop Tavern session character changed`；卡片没有可见的 Workshop 启动按钮，需 `/dymod` 触发。
+- 未验证 / 边界：实体手机；长会话与多卡并发；Workshop 的正则/脚本/世界书写回链路；`道渊小手机` 外链 CDN；远程 CDN 不可达时的降级观感。
+
 ## 0.5.1 分页阅读：卡片脚本不再每页重跑（2026-11-26）
 
 - 现象（用户 12:14 反馈）：阅读页每翻一页都「重新加载并提示」；《魔法少女》正文页顶上有「MVU 变量框架需要酒馆助手版本不低于 3.4.17」与「v23.8.6 挂载完成，引擎全功率运转。」两条 toast，底部还有同文案的 Snackbar。正文页本身没有任何 HTML 面板。
