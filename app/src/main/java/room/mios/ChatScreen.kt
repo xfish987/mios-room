@@ -88,6 +88,7 @@ import kotlinx.coroutines.launch
         onBridgeDraft = { text -> draft = text; vm.updateStory(story.id) { it.copy(draft = text) } },
         onBridgeVariables = { raw -> vm.saveBridgeVariables(story.id, raw) },
         onBridgeToast = { text -> if (text.isNotBlank()) { ToastLedger.record(story.id, text); vm.notice.value = text } },
+        onInjectorChanged = { vm.promptInjector = it },
     )
     }
 
@@ -169,6 +170,7 @@ import kotlinx.coroutines.launch
     onSend: () -> Unit, requestedMessage: String? = null, onRequestHandled: () -> Unit = {},
     onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null,
     onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null,
+    onInjectorChanged: ((suspend () -> List<InjectedTurn>)?) -> Unit = {},
 ) {
     val messages = story.messages
     val pager = rememberPagerState(initialPage = messages.lastIndex.coerceAtLeast(0), pageCount = { messages.size.coerceAtLeast(1) })
@@ -181,7 +183,34 @@ import kotlinx.coroutines.launch
     var sessionOpen by rememberSaveable(story.id) { mutableStateOf(false) }
     var hasFloatingUi by remember(story.id) { mutableStateOf(false) }
     var sessionView by remember { mutableStateOf<CardSessionWebView?>(null) }
+    var cardCommands by remember(story.id) { mutableStateOf(emptyList<CardCommand>()) }
+    var commandDialog by rememberSaveable(story.id) { mutableStateOf(false) }
+    var customCommand by rememberSaveable(story.id) { mutableStateOf("") }
+    val injections = remember(story.id) { CardSession.GenerationInjections() }
+    val latestSessionView by rememberUpdatedState(sessionView)
+    val injector: (suspend () -> List<InjectedTurn>) = remember(injections) {
+        {
+            val view = latestSessionView
+            injections.collect(view?.let { target -> { target.evaluateJavascript("window.__mioGenerationStarted&&window.__mioGenerationStarted()", null) } })
+        }
+    }
+    DisposableEffect(story.id, cardScripts.isNotEmpty()) {
+        if (cardScripts.isNotEmpty()) onInjectorChanged(injector)
+        onDispose { if (cardScripts.isNotEmpty()) onInjectorChanged(null) }
+    }
+    var wasGenerating by remember(story.id) { mutableStateOf(generating) }
+    LaunchedEffect(generating) {
+        if (wasGenerating && !generating) latestSessionView?.evaluateJavascript("window.__mioGenerationEnded&&window.__mioGenerationEnded()", null)
+        wasGenerating = generating
+    }
     var pendingRelay by remember(story.id) { mutableStateOf(false) }
+    fun runCardCommand(raw: String) {
+        val text = raw.trim()
+        if (text.isBlank()) return
+        pendingRelay = true
+        latestSessionView?.evaluateJavascript("window.triggerSlash(" + org.json.JSONObject.quote(if (text.startsWith("/")) text else "/$text") + ").catch(function(e){})", null)
+        onBridgeToast?.invoke("已运行卡片命令 $text")
+    }
     val lastMessage = messages.lastOrNull()
     val stableTextKey = if (lastMessage?.status == "running") 0 else (lastMessage?.text?.hashCode() ?: 0)
     val sessionJson = remember(story.id, messages.size, lastMessage?.status, stableTextKey, story.variables, pager.currentPage, character.id, settings) {
@@ -219,6 +248,7 @@ import kotlinx.coroutines.launch
             Text(story.title, fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 96.dp))
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) { Glyph("back", "返回最近聊天") }
             Row(Modifier.align(Alignment.CenterEnd)) {
+                if (cardCommands.isNotEmpty()) IconButton(onClick = { commandDialog = true }, modifier = Modifier.testTag("card-commands")) { Glyph("sparkles", "卡片命令") }
                 IconButton(onClick = { directory = true }) { Glyph("directory", "阅读目录") }
                 IconButton(onClick = onMenu) { Glyph("more", "故事菜单") }
             }
@@ -288,6 +318,8 @@ import kotlinx.coroutines.launch
                     hasFloatingUi = visible
                     if (visible && pendingRelay) { pendingRelay = false; sessionOpen = true }
                 },
+                onCommands = { cardCommands = it },
+                onInjected = { prompts -> injections.deliver(prompts) },
                 onToast = { text -> onBridgeToast?.invoke(text) },
                 onBridgeSend = onBridgeSend,
                 onBridgeDraft = onBridgeDraft,
@@ -308,6 +340,27 @@ import kotlinx.coroutines.launch
         if (sessionOpen) {
             BackHandler { sessionOpen = false }
         }
+        if (commandDialog) AlertDialog(
+            onDismissRequest = { commandDialog = false },
+            title = { Text("卡片命令", fontFamily = RoomSerif) },
+            text = {
+                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                    Note(if (cardCommands.isEmpty()) "这张卡片还没有注册命令。" else "这些命令由当前卡片的脚本注册，只在本次会话内可用。")
+                    cardCommands.forEach { command ->
+                        Surface(onClick = { commandDialog = false; runCardCommand(command.name) }, shape = RoundedCornerShape(16.dp), color = Color.Transparent, contentColor = Ink, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp)) {
+                                Text(command.label, fontFamily = RoomSerif, fontSize = 15.sp, color = Ink)
+                                if (command.help.isNotBlank()) Text(command.help, fontSize = 12.sp, lineHeight = 18.sp, color = Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = customCommand, onValueChange = { customCommand = it.take(200) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true, label = { Text("斜杠命令") }, placeholder = { Text("/dymod") }, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 15.sp, color = Ink))
+                    Note("也可以直接输入斜杠命令；未注册的命令会提示不支持。")
+                }
+            },
+            confirmButton = { TextButton(onClick = { val input = customCommand.trim(); commandDialog = false; customCommand = ""; if (input.isNotBlank()) runCardCommand(input) }, enabled = customCommand.isNotBlank()) { Text("运行") } },
+            dismissButton = { TextButton(onClick = { commandDialog = false }) { Text("关闭") } }
+        )
     }
     }
     if (directory) ModalBottomSheet(onDismissRequest = { directory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {

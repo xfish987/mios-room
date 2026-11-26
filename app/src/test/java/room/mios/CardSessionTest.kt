@@ -74,4 +74,31 @@ class CardSessionTest {
         assertEquals(listOf("run()"), PluginManifests.sessionScripts(card, Settings()))
         assertTrue(PluginManifests.sessionScripts(card, Settings(pluginStates = mapOf("tavern-helper" to false))).isEmpty())
     }
+
+    @Test fun cardCommandsAreReadFromTheBridgeReport() {
+        val commands = CardSession.parseCommands("""[{"name":"dymod","aliases":["workshop"],"help":"打开工坊"},{"name":"","help":"ignored"}]""")
+        assertEquals(1, commands.size)
+        assertEquals("dymod", commands[0].name)
+        assertEquals(listOf("workshop"), commands[0].aliases)
+        assertEquals("打开工坊", commands[0].help)
+        assertEquals("/dymod · /workshop", commands[0].label)
+        assertTrue(CardSession.parseCommands("not json").isEmpty())
+        assertEquals("/only", CardCommand("only", emptyList(), "").label)
+    }
+
+    @Test fun injectedPromptsKeepDepthAndDropNothing() {
+        val injected = CardSession.parseInjected("""{"prompts":[{"id":"a","position":"in_chat","depth":1,"role":"system","content":"格式"},{"id":"b","position":"none","content":"忽略"},{"id":"c","depth":0,"role":"narrator","content":"旁白"}]}""")
+        assertEquals(2, injected.size)
+        assertEquals(InjectedTurn(1, "system", "格式"), injected[0])
+        assertEquals("system", injected[1].role)
+        assertTrue(CardSession.parseInjected("{}").isEmpty())
+        assertTrue(CardSession.parseInjected("""{"prompts":[{"content":"  "}]}""").isEmpty())
+    }
+
+    @Test fun injectionCollectorDeliversAndTimesOut() = kotlinx.coroutines.runBlocking {
+        val injections = CardSession.GenerationInjections()
+        val delivered = injections.collect { injections.deliver(listOf(InjectedTurn(0, "system", "一次"))) }
+        assertEquals(listOf(InjectedTurn(0, "system", "一次")), delivered)
+        assertTrue(injections.collect(null).isEmpty())
+    }
 }

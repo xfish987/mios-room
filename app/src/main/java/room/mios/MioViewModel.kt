@@ -23,6 +23,12 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     private val memoryRunner = LongMemoryRunner({ store.data.first() }, { change -> store.update(change) }, { store.settings.first() }, { name -> store.secret(name) }, { runningStory.value != null })
     val keyStatus = MutableStateFlow(false to false)
     private var stopped = false
+    /**
+     * The mounted story-level card runtime can add system turns to the next request. The reader
+     * registers this while a story is open; every send path (input, card button, slash command,
+     * regenerate) goes through it so an injection is never dropped.
+     */
+    @Volatile var promptInjector: (suspend () -> List<InjectedTurn>)? = null
     init { action { store.initialize(); val config = store.settings.first(); keyStatus.value = (store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()); summaryKeySaved.value = store.secret("summary").isNotBlank(); ready.value = true } }
     fun action(block: suspend () -> Unit) { viewModelScope.launch { try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { notice.value = e.message ?: "操作失败，请重试" } } }
     val modelsBusy = MutableStateFlow(false)
@@ -179,7 +185,9 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                     runUpdate { it.copy(mode = mode, recall = recall.hits, memoryTokens = recall.tokens, retrievalMs = (System.nanoTime() - retrievalStart) / 1_000_000) }
                 }
                 if (stopped) return@action
-                val turns = PromptEngine.build(character, persona, preset, story, config, selected)
+                val injected = promptInjector?.invoke().orEmpty()
+                if (stopped) return@action
+                val turns = PromptEngine.build(character, persona, preset, story, config, selected, injected)
                 val response = Message(role = "assistant", text = "", status = "running", sequence = LongMemory.nextSequence(story), speakerName = character.name)
                 outputId = response.id
                 val saved = story.copy(messages = story.messages + response, updated = System.currentTimeMillis())

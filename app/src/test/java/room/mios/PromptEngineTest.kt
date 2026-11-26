@@ -73,4 +73,18 @@ class PromptEngineTest {
         val story = Story(characterId = "c", title = "t", messages = listOf(Message(role = "assistant", text = "前文"), Message(role = "user", text = "最新")))
         assertEquals(listOf("前文", "最新"), PromptEngine.build(character, persona, preset, story, Settings(), emptyList()).map { it.content })
     }
+    @Test fun cardInjectedPromptsSitAtTheirChatDepth() {
+        val preset = Preset(entries = listOf(PromptEntry("chatHistory", marker = true), PromptEntry("userLastReply", marker = true)))
+        val story = Story(characterId = "c", title = "t", messages = listOf(Message(role = "assistant", text = "前文"), Message(role = "user", text = "最新")))
+        val injected = listOf(InjectedTurn(0, "system", "深度零"), InjectedTurn(1, "system", "深度一"))
+        val result = PromptEngine.build(character, persona, preset, story, Settings(), emptyList(), injected)
+        assertEquals(listOf("前文", "深度一", "最新", "深度零"), result.map { it.content })
+        assertEquals("system", result.first { it.content == "深度零" }.role)
+    }
+    @Test fun blankInjectedPromptIsIgnored() {
+        val preset = Preset(entries = listOf(PromptEntry("chatHistory", marker = true)))
+        val story = Story(characterId = "c", title = "t", messages = listOf(Message(role = "user", text = "最新")))
+        val result = PromptEngine.build(character, persona, preset, story, Settings(), emptyList(), listOf(InjectedTurn(0, "system", "   ")))
+        assertFalse(result.any { it.content.isBlank() })
+    }
 }

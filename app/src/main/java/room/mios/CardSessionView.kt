@@ -23,6 +23,14 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
         evaluateJavascript("window.__mioUpdate($updateJson, $eventsJson)", null)
         return true
     }
+
+    /**
+     * The collapsed runtime stays mounted (so its JS context and engines survive page flips) but
+     * must not eat touches meant for the reader's own controls. A disabled view still consumes
+     * clicks, so refuse the event before the WebView can claim it and let Compose hit-test.
+     */
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean =
+        isEnabled && super.dispatchTouchEvent(event)
 }
 
 /**
@@ -42,6 +50,8 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
     modifier: Modifier = Modifier,
     onFloating: (Boolean) -> Unit = {},
     onToast: (String) -> Unit = {},
+    onCommands: (List<CardCommand>) -> Unit = {},
+    onInjected: (List<InjectedTurn>) -> Unit = {},
     onBridgeSend: ((String) -> Unit)? = null,
     onBridgeDraft: ((String) -> Unit)? = null,
     onBridgeVariables: ((String) -> Unit)? = null,
@@ -55,6 +65,8 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
     val runner = remember(shim, scripts, allowRemote) { CardSession.runnerHtml(shim, scripts, allowRemote) }
     val floating by rememberUpdatedState(onFloating)
     val toast by rememberUpdatedState(onToast)
+    val commands by rememberUpdatedState(onCommands)
+    val injected by rememberUpdatedState(onInjected)
     val send by rememberUpdatedState(onBridgeSend)
     val draft by rememberUpdatedState(onBridgeDraft)
     val variables by rememberUpdatedState(onBridgeVariables)
@@ -87,6 +99,16 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
                 @android.webkit.JavascriptInterface fun regenerate() { post { send?.invoke("") } }
                 @android.webkit.JavascriptInterface fun writeVariables(value: String?) { val json = value.orEmpty(); if (json.length in 2..4_000_000) post { variables?.invoke(json) } }
                 @android.webkit.JavascriptInterface fun toast(value: String?) { val text = value.orEmpty().take(300); post { toast?.invoke(text) } }
+                @android.webkit.JavascriptInterface fun commands(value: String?) {
+                    val json = value.orEmpty(); if (json.length > 200_000) return
+                    val parsed = CardSession.parseCommands(json)
+                    post { commands?.invoke(parsed) }
+                }
+                @android.webkit.JavascriptInterface fun injected(value: String?) {
+                    val json = value.orEmpty(); if (json.length > 2_000_000) return
+                    val parsed = CardSession.parseInjected(json)
+                    post { injected?.invoke(parsed) }
+                }
                 @android.webkit.JavascriptInterface fun floating(value: Boolean) {
                     if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) android.util.Log.d("CardSession", "floating=$value")
                     post { floating?.invoke(value) }

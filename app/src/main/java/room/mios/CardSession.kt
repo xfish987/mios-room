@@ -1,8 +1,21 @@
 package room.mios
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+
+/** A slash command the running card registered for its own UI. */
+data class CardCommand(val name: String, val aliases: List<String>, val help: String) {
+    val label: String get() = if (aliases.isEmpty()) "/$name" else "/$name · " + aliases.joinToString(", ") { "/$it" }
+}
+
+/** A system turn a card injected for the next generation. */
+data class InjectedTurn(val depth: Int, val role: String, val content: String)
 
 /**
  * The story-level card runtime.
@@ -22,7 +35,57 @@ object CardSession {
     data class SessionEvent(val type: String, val messageId: Int)
     data class MessageState(val id: String, val role: String, val status: String)
 
+    private val codec = Json { ignoreUnknownKeys = true }
+
+    /** The bridge reports the card's own slash commands so the reader can offer them. */
+    fun parseCommands(raw: String): List<CardCommand> = runCatching {
+        codec.parseToJsonElement(raw).jsonArray.mapNotNull { item ->
+            val row = item.jsonObject
+            val name = row["name"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.trim().orEmpty()
+            if (name.isBlank()) return@mapNotNull null
+            val aliases = row["aliases"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            CardCommand(name, aliases, row["help"]?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
+        }
+    }.getOrDefault(emptyList())
+
+    /** Pre-generation injections collected by the host bridge (`injectPrompts`). */
+    fun parseInjected(raw: String): List<InjectedTurn> = runCatching {
+        codec.parseToJsonElement(raw).jsonObject["prompts"]?.jsonArray.orEmpty().mapNotNull { item ->
+            val row = item.jsonObject
+            val content = row["content"]?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            if (content.isBlank() || row["position"]?.let { (it as? JsonPrimitive)?.contentOrNull } == "none") return@mapNotNull null
+            val role = row["role"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.takeIf { it in setOf("system", "user", "assistant") } ?: "system"
+            val depth = row["depth"]?.let { (it as? JsonPrimitive)?.intOrNull } ?: 0
+            InjectedTurn(depth.coerceAtLeast(0), role, content)
+        }
+    }.getOrDefault(emptyList())
+
     fun states(messages: List<Message>) = messages.map { MessageState(it.id, it.role, it.status) }
+
+    /**
+     * Collects one generation's injections from the mounted card runtime.
+     *
+     * The request itself cannot run card hooks synchronously: it asks the host page to fire
+     * `GENERATION_AFTER_COMMANDS`, the bridge answers through `MioHost.injected`, and the wait is
+     * bounded so a broken card script can never block the app's own send button.
+     */
+    class GenerationInjections {
+        private val pending = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.CompletableDeferred<List<InjectedTurn>>?>(null)
+
+        suspend fun collect(start: (() -> Unit)?): List<InjectedTurn> {
+            if (start == null) return emptyList()
+            val slot = kotlinx.coroutines.CompletableDeferred<List<InjectedTurn>>()
+            pending.set(slot)
+            start()
+            val result = kotlinx.coroutines.withTimeoutOrNull(INJECTION_TIMEOUT_MS) { slot.await() }.orEmpty()
+            pending.compareAndSet(slot, null)
+            return result
+        }
+
+        fun deliver(prompts: List<InjectedTurn>) { pending.getAndSet(null)?.complete(prompts) }
+
+        private companion object { const val INJECTION_TIMEOUT_MS = 2_500L }
+    }
 
     /**
      * Messages announce themselves once. A new user message is `sent`; a new assistant message

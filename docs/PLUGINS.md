@@ -76,7 +76,20 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - 顶层与 `getContext()` 都暴露 `SlashCommandParser` / `SlashCommand` 构造函数形态（`commands`、`addCommandObject`、`fromProps`），`initializeGlobal(name, value)` 真正发布全局。
 - `#chat` 隐藏 DOM 节点、`getCurrentChatId`、`getCurrentCharacterId/Name`、`getCharWorldbookNames`、`setCurrentCharLorebooks`、`getWorldbookNames`、`loadWorldbook`、`createOrReplaceWorldbook`、脚本树与 `extensionPrompts`。
 - 本地提供 `https://mio.local/version` 与 `https://mio.local/api/worldinfo/get`（POST，返回当前角色的 ST 形状世界书）；开启远程素材时 `frame-src` 允许 `https:`，Workshop 的远程控制器 iframe 才能获得非 `null` 源并完成 `postMessage` 握手。
-- 已验证：Workshop bootstrap、`/dymod` 注册、远程控制器加载、`DaoyuanWorkshopAPI` 发布。仍有一项边界：Workshop 抓取快照时报告 `Workshop Tavern session character changed`，其正则/脚本/世界书写回链路尚未完整实现；《道渊》卡自身也没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。
+
+### 外链运行时与注入提示词（0.5.3）
+
+- `道渊小手机` 的“版本清单 → 固定提交运行时”链路现在能真正跑起来：清单 fetch 与 `import()` 都走 WebView 网络，失败原因是宿主缺能力而不是 CDN 不可达。补齐的是通用契约，不是给某张卡写分支：
+  - `tavern_events`（真实 ST 事件名）并挂到 `TavernHelper.tavern_events`；`GENERATION_STARTED` / `GENERATION_AFTER_COMMANDS` / `GENERATION_ENDED` / `GENERATION_STOPPED`、`MESSAGE_SENT` / `MESSAGE_RECEIVED`、`MESSAGE_UPDATED`、`MESSAGE_SWIPED`、`CHAT_CHANGED` 等。
+  - `eventMakeFirst` 真正排在普通监听器之前（宿主自己维护顺序，不依赖 DOM 捕获阶段的顺序保证）。
+  - `injectPrompts(prompts, { once })` / `uninjectPrompts(ids)`：支持 `position: "in_chat"` + `depth` + `role`，返回 `{ uninject }`。宿主在发送前触发 `GENERATION_AFTER_COMMANDS`，读取注入内容后交给 `PromptEngine`，按 `depth` 插入聊天历史；`once` 注入只消费一次。
+  - `SillyTavern` 顶层静态面：`extensionSettings`、`chatMetadata`、`loadWorldInfo`、`saveWorldInfo`、`saveChat`、`registerMacro` / `unregisterMacro`、`getCharacterCardFields`、`callGenericPopup`、`POPUP_TYPE` / `POPUP_RESULT`、`ToolManager`、`saveSettingsDebounced`、`getCurrentLocale`、`getChatCompletionModel` 等。
+  - lodash 子集扩到 MVU 运行时实际用到的集合（`intersectionBy`、`mergeWith`、`omit`、`range`、`times`、`union`、`remove`、`escape`、`size`、`isDate`、`keyBy`、`groupBy` 等）。
+- 角色身份统一：`getContext().characterId` / `this_chid` 与 `getCurrentCharacterId()` 返回同一个稳定卡 id，`characters` 既可按下标也可按 id 取到同一张卡（工坊按 `characters[characterId]` 取卡）。
+- 体验修复：收起卡片后宿主 WebView 不再参与触摸分发。此前它虽然 `isEnabled=false`，仍会吞掉标题栏按钮、故事菜单与输入框的点击。
+- 卡片命令入口：标题栏 ✦ 列出 `registerSlashCommand` 注册的命令（名称、别名、说明），也支持手输斜杠命令。`/dymod` 已能从 UI 触发；是否弹出悬浮层仍由卡片自己的 DOM 决定。
+- 仍未完成：Workshop 读卡在 `Read current character content` 阶段返回「角色在读取过程中改变」诊断（界面上显示 “The character changed while reading”），写入链路（正则/脚本/世界书写回）尚未实现。
+
 
 ## 插件管理页
 
@@ -109,4 +122,4 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - 卡片 tavern_helper.scripts 已保存到 Character.tavernHelperScripts，并在消息页以 type=module 注入；内置卡升级时补齐脚本。
 - 依赖宿主全局：jQuery、Vue 3、Zod（页面里同时挂 window.z 与 Zod 4 的 z.z 形态）、js-yaml、lodash 子集、TavernHelper / SillyTavern。
 - STscript 解释器覆盖上述常用命令和动态注册命令；/sendas、/sys、/comment、/delete 等会改写**当前消息页缓存**，不会持久化回 App 会话；需要持久化发送时请用 /send。
-- 已知限制（0.5.2）：Workshop 快照抓取仍会报 `Workshop Tavern session character changed`，正则/脚本/世界书写回未全部实现；《道渊》没有可见的 Workshop 启动按钮，需要 `/dymod` 触发。`道渊小手机` 依赖的 GitHub/jsDelivr 外链运行时仍可能不可达。页面级内联脚本与故事级运行时不再共享 JS 上下文，依赖正文页全局变量的卡片内联代码需要改为走窄桥/事件。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。远程 CDN 不可达时，依赖它的脚本会失败，但本地桥与其余面板继续工作。
+- 已知限制（0.5.3）：Workshop 读卡在 `Read current character content` 阶段报「角色在读取过程中改变」，快照与正则/脚本/世界书写回未完成；卡片命令需要卡片自己注册，且只在本次会话内有效。注入提示词已接入 `PromptEngine` 并在桥测试中覆盖，但没有真实 API Key，未做端到端生成验收。`道渊小手机` 的外链运行时可以加载，但远端清单/提交不可达时仍会回退失败。页面级内联脚本与故事级运行时不共享 JS 上下文，依赖正文页全局变量的卡片内联代码需要改为走窄桥/事件。部分卡片的过场动画/全屏启动页依赖特定 iframe 高度，可能在阅读页中出现裁切。

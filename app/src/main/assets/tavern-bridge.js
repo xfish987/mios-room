@@ -5,7 +5,7 @@
   var sessionParent;
   try { if (window.parent !== window && window.parent.__MIO_SESSION__) sessionParent = window.parent; } catch (_) {}
   if (sessionParent) {
-    var sharedNames = ["getChatMessages", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "setVariables", "insertOrAssignVariables", "deleteVariable", "Mvu", "MioMvu", "toastr", "triggerSlash", "_", "lodash", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "formatAsTavernRegexedString", "getModel", "sendMessage", "SillyTavern", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "getScriptId", "getvar", "setvar", "eventEmit", "eventRemoveListener", "getCurrentChatId", "getOneCharacter", "getRequestHeaders", "getScriptTrees", "replaceScriptTrees", "getExtensionPrompt", "setExtensionPrompt"];
+    var sharedNames = ["getChatMessages", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "setVariables", "insertOrAssignVariables", "deleteVariable", "Mvu", "MioMvu", "toastr", "triggerSlash", "_", "lodash", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "formatAsTavernRegexedString", "getModel", "sendMessage", "SillyTavern", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "getScriptId", "getvar", "setvar", "eventEmit", "eventRemoveListener", "getCurrentChatId", "getOneCharacter", "getRequestHeaders", "getScriptTrees", "replaceScriptTrees", "getExtensionPrompt", "setExtensionPrompt", "injectPrompts", "uninjectPrompts", "tavern_events", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
     sharedNames.forEach(function (name) {
       Object.defineProperty(window, name, { configurable: true, get: function () { return sessionParent[name]; }, set: function (value) { sessionParent[name] = value; } });
     });
@@ -62,16 +62,54 @@
   var EVENTS = {
     VARIABLE_UPDATE_STARTED: "mio:variable-update-started",
     VARIABLE_UPDATE_ENDED: "mio:variable-update-ended",
-    MESSAGE_RECEIVED: "mio:message-received",
-    MESSAGE_SENT: "mio:message-sent"
+    MESSAGE_RECEIVED: "message_received",
+    MESSAGE_SENT: "message_sent"
+  };
+  // SillyTavern's public event names. Extensions read the constants from `tavern_events`, and
+  // some compare them with the literals, so these must be the real values, not local ones.
+  window.tavern_events = {
+    APP_READY: "app_ready",
+    GENERATION_STARTED: "generation_started",
+    GENERATION_STOPPED: "generation_stopped",
+    GENERATION_ENDED: "generation_ended",
+    GENERATION_AFTER_COMMANDS: "generation_after_commands",
+    MESSAGE_SENT: "message_sent",
+    MESSAGE_RECEIVED: "message_received",
+    USER_MESSAGE_RENDERED: "user_message_rendered",
+    CHARACTER_MESSAGE_RENDERED: "character_message_rendered",
+    MESSAGE_DELETED: "message_deleted",
+    MESSAGE_UPDATED: "message_updated",
+    MESSAGE_EDITED: "message_edited",
+    MESSAGE_SWIPED: "message_swiped",
+    CHAT_CHANGED: "chat_id_changed",
+    CHAT_LOADED: "chat_loaded",
+    SETTINGS_LOADED: "settings_loaded",
+    VARIABLE_UPDATE_STARTED: EVENTS.VARIABLE_UPDATE_STARTED,
+    VARIABLE_UPDATE_ENDED: EVENTS.VARIABLE_UPDATE_ENDED
   };
   function clone(value) { try { return JSON.parse(JSON.stringify(value)); } catch (e) { return value; } }
   function host(method, value) {
     try { if (window.MioHost && typeof window.MioHost[method] === "function") window.MioHost[method](value); } catch (e) {}
   }
   function emit(name, detail) {
+    fire(name, detail);
     document.dispatchEvent(new CustomEvent(name, { detail: detail, bubbles: true }));
     window.dispatchEvent(new CustomEvent(name, { detail: detail }));
+  }
+  /**
+   * Our own listener order, not the DOM's. An event dispatched at the document target runs its
+   * listeners in registration order regardless of the capture flag, but cards need
+   * `eventMakeFirst` handlers (prompt injection) to run before ordinary ones.
+   */
+  function fire(name, detail) {
+    var args = detail && detail.__mioEventArgs === true ? detail.args : [detail];
+    var matching = eventListeners.filter(function (entry) { return entry.name === name; });
+    matching.filter(function (entry) { return entry.first; }).reverse()
+      .concat(matching.filter(function (entry) { return !entry.first; }))
+      .forEach(function (entry) {
+        if (entry.once) removeListener(entry);
+        try { entry.handler.apply(null, args); } catch (error) { if (window.console) console.error(error); }
+      });
   }
   function syncMessages() {
     messages.forEach(function (item) {
@@ -174,25 +212,21 @@
   window.MioMvu = window.Mvu;
 
   var eventListeners = [];
-  function subscribe(name, handler, once) {
+  function subscribe(name, handler, once, first) {
     if (typeof handler !== "function") throw new TypeError("事件监听器必须是函数");
-    var entry = { name: name, handler: handler };
-    entry.listener = function (event) {
-      if (once) removeListener(entry);
-      var detail = event.detail;
-      return handler.apply(null, detail && detail.__mioEventArgs === true ? detail.args : [detail]);
-    };
-    eventListeners.push(entry);
-    document.addEventListener(name, entry.listener);
+    var entry = { name: name, handler: handler, once: !!once, first: !!first };
+    // `eventMakeFirst` handlers run before the ordinary ones, and the last first-handler
+    // registered runs first; extensions rely on this to inject prompts before a generation.
+    if (first) eventListeners.unshift(entry); else eventListeners.push(entry);
     return { stop: function () { removeListener(entry); } };
   }
   function removeListener(entry) {
-    document.removeEventListener(entry.name, entry.listener);
     var index = eventListeners.indexOf(entry);
     if (index >= 0) eventListeners.splice(index, 1);
   }
-  window.eventOn = function (name, handler) { return subscribe(name, handler, false); };
-  window.eventOnce = function (name, handler) { return subscribe(name, handler, true); };
+  window.eventOn = function (name, handler) { return subscribe(name, handler, false, false); };
+  window.eventOnce = function (name, handler) { return subscribe(name, handler, true, false); };
+  window.eventMakeFirst = function (name, handler) { return subscribe(name, handler, false, true); };
   window.eventEmit = function (name) {
     var values = Array.prototype.slice.call(arguments, 1);
     emit(name, values.length <= 1 ? values[0] : { __mioEventArgs: true, args: values });
@@ -256,8 +290,13 @@
   function value(text) { try { return JSON.parse(text); } catch (_) { return text; } }
   function stringify(data) { return typeof data === "string" ? data : JSON.stringify(data === undefined ? "" : data); }
   function macro(text, pipe) {
-    return String(text).replace(/\{\{getvar::([^{}]+)}}/gi, function (_, key) { return stringify(variables[key]); })
+    var out = String(text).replace(/\{\{getvar::([^{}]+)}}/gi, function (_, key) { return stringify(variables[key]); })
       .replace(/\{\{pipe}}/gi, stringify(pipe)).replace(/\{\{user}}/gi, D.user || "我").replace(/\{\{char}}/gi, D.character || "");
+    Object.keys(macroRegistry).forEach(function (name) {
+      var pattern = new RegExp("\\{\\{" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\}\\}", "gi");
+      out = out.replace(pattern, function () { try { return stringify(macroRegistry[name]()); } catch (_) { return ""; } });
+    });
+    return out;
   }
   function truth(text) { return !["", "false", "0", "null", "undefined"].includes(String(text).toLowerCase()); }
   function condition(text) {
@@ -412,6 +451,22 @@
     debounce: function (fn, wait) { var timer; return function () { var ctx = this, args = arguments; clearTimeout(timer); timer = setTimeout(function () { fn.apply(ctx, args); }, wait || 0); }; },
     throttle: function (fn, wait) { var last = 0, timer; return function () { var ctx = this, args = arguments, now = Date.now(); if (now - last >= (wait || 0)) { last = now; fn.apply(ctx, args); } else { clearTimeout(timer); timer = setTimeout(function () { last = Date.now(); fn.apply(ctx, args); }, (wait || 0) - (now - last)); } }; },
     merge: function (target) { for (var i = 1; i < arguments.length; i++) { var source = arguments[i] || {}; Object.keys(source).forEach(function (key) { target[key] = source[key]; }); } return target; },
+    mergeWith: function (target) {
+      var customizer = typeof arguments[arguments.length - 1] === "function" ? arguments[arguments.length - 1] : null;
+      var end = customizer ? arguments.length - 1 : arguments.length;
+      function mergeInto(destination, source) {
+        Object.keys(source || {}).forEach(function (key) {
+          var next = source[key], current = destination[key];
+          var decided = customizer ? customizer(current, next, key, destination, source) : undefined;
+          if (decided !== undefined) destination[key] = decided;
+          else if (current && next && typeof current === "object" && typeof next === "object" && !Array.isArray(current) && !Array.isArray(next)) mergeInto(current, next);
+          else destination[key] = next;
+        });
+        return destination;
+      }
+      for (var i = 1; i < end; i++) mergeInto(target, arguments[i] || {});
+      return target;
+    },
     assign: function (target) { return Object.assign.apply(Object, arguments); },
     forEach: function (object, callback) { Object.keys(object || {}).forEach(function (key) { callback(object[key], key); }); },
     map: function (array, callback) { return (array || []).map(callback); },
@@ -419,11 +474,56 @@
     find: function (array, callback) { return (array || []).find(callback); },
     includes: function (array, value) { return (array || []).indexOf(value) >= 0; },
     pick: function (object, keys) { var out = {}; (keys || []).forEach(function (key) { if (object && key in object) out[key] = object[key]; }); return out; },
+    omit: function (object, keys) { var list = Array.isArray(keys) ? keys : Array.prototype.slice.call(arguments, 1); var out = {}; Object.keys(object || {}).forEach(function (key) { if (!list.includes(key)) out[key] = object[key]; }); return out; },
     toPath: toPath,
     last: function (array) { return array && array.length ? array[array.length - 1] : undefined; },
+    first: function (array) { return array && array.length ? array[0] : undefined; },
+    head: function (array) { return array && array.length ? array[0] : undefined; },
     dropRight: function (array, n) { return (array || []).slice(0, Math.max(0, (array || []).length - (n || 1))); },
     pullAt: function (array, index) { return (array || []).splice(index, 1); },
-    sortBy: function (array, fn) { return lodash(array).sortBy(fn); }
+    sortBy: function (array, fn) { return lodash(array).sortBy(fn); },
+    add: function (a, b) { return (Number(a) || 0) + (Number(b) || 0); },
+    concat: function (array) { var out = Array.isArray(array) ? array.slice() : (array === undefined || array === null ? [] : [array]); for (var i = 1; i < arguments.length; i++) out = out.concat(arguments[i]); return out; },
+    range: function (start, end, step) { if (end === undefined) { end = start; start = 0; } step = step || (end < start ? -1 : 1); var out = []; for (var i = start; step > 0 ? i < end : i > end; i += step) out.push(i); return out; },
+    size: function (value) { if (value === null || value === undefined) return 0; if (typeof value === "string" || Array.isArray(value)) return value.length; return Object.keys(value).length; },
+    times: function (n, fn) { var out = []; for (var i = 0; i < (Number(n) || 0); i++) out.push(fn ? fn(i) : i); return out; },
+    union: function () { var out = []; Array.prototype.forEach.call(arguments, function (list) { (list || []).forEach(function (item) { if (!out.includes(item)) out.push(item); }); }); return out; },
+    intersectionBy: function () {
+      var lists = Array.prototype.slice.call(arguments);
+      var iteratee = typeof lists[lists.length - 1] === "function" ? lists.pop() : function (item) { return at(item, lists[lists.length - 1]); };
+      var first = lists.shift() || [];
+      var seen = first.map(function (item) { return iteratee(item); });
+      return first.filter(function (item, index) {
+        var key = seen[index];
+        return lists.every(function (list) { return (list || []).some(function (other) { return deepEqual(iteratee(other), key); }); });
+      });
+    },
+    remove: function (array, predicate) { var removed = []; for (var i = (array || []).length - 1; i >= 0; i--) { var keep = typeof predicate === "function" ? predicate(array[i], i, array) : deepEqual(array[i], predicate); if (keep) removed.unshift(array.splice(i, 1)[0]); } return removed; },
+    escape: function (text) { return String(text === undefined || text === null ? "" : text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); },
+    isDate: function (value) { return Object.prototype.toString.call(value) === "[object Date]"; },
+    isString: function (value) { return typeof value === "string"; },
+    isNumber: function (value) { return typeof value === "number"; },
+    isFunction: function (value) { return typeof value === "function"; },
+    max: function (array) { return Array.isArray(array) && array.length ? Math.max.apply(Math, array.map(Number)) : undefined; },
+    min: function (array) { return Array.isArray(array) && array.length ? Math.min.apply(Math, array.map(Number)) : undefined; },
+    maxBy: function (array, fn) { return (array || []).reduce(function (best, item) { return best === undefined || (typeof fn === "function" ? fn(item) : at(item, fn)) > (typeof fn === "function" ? fn(best) : at(best, fn)) ? item : best; }, undefined); },
+    minBy: function (array, fn) { return (array || []).reduce(function (best, item) { return best === undefined || (typeof fn === "function" ? fn(item) : at(item, fn)) < (typeof fn === "function" ? fn(best) : at(best, fn)) ? item : best; }, undefined); },
+    uniqBy: function (array, fn) { var seen = []; return (array || []).filter(function (item) { var key = typeof fn === "function" ? fn(item) : at(item, fn); if (seen.some(function (known) { return deepEqual(known, key); })) return false; seen.push(key); return true; }); },
+    groupBy: function (array, fn) { var out = {}; (array || []).forEach(function (item) { var key = String(typeof fn === "function" ? fn(item) : at(item, fn)); (out[key] = out[key] || []).push(item); }); return out; },
+    keyBy: function (array, fn) { var out = {}; (array || []).forEach(function (item) { out[String(typeof fn === "function" ? fn(item) : at(item, fn))] = item; }); return out; },
+    sumBy: function (array, fn) { return (array || []).reduce(function (total, item) { return total + (Number(typeof fn === "function" ? fn(item) : at(item, fn)) || 0); }, 0); },
+    chunk: function (array, size) { var out = [], step = Math.max(1, Number(size) || 1); for (var i = 0; i < (array || []).length; i += step) out.push(array.slice(i, i + step)); return out; },
+    compact: function (array) { return (array || []).filter(Boolean); },
+    flatten: function (array) { return (array || []).reduce(function (out, item) { return out.concat(Array.isArray(item) ? item : [item]); }, []); },
+    isUndefined: function (value) { return value === undefined; },
+    isNull: function (value) { return value === null; },
+    castArray: function (value) { return Array.isArray(value) ? value : (value === undefined ? [] : [value]); },
+    trim: function (text) { return String(text === undefined || text === null ? "" : text).trim(); },
+    sample: function (array) { return array && array.length ? array[Math.floor(Math.random() * array.length)] : undefined; },
+    shuffle: function (array) { var list = (array || []).slice(); for (var i = list.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var swap = list[i]; list[i] = list[j]; list[j] = swap; } return list; },
+    startCase: function (text) { return String(text || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); }); },
+    toLower: function (text) { return String(text === undefined || text === null ? "" : text).toLowerCase(); },
+    toUpper: function (text) { return String(text === undefined || text === null ? "" : text).toUpperCase(); }
   });
   window._ = lodash;
   window.lodash = lodash;
@@ -444,13 +544,29 @@
   }
   window.getCharacter = function () { return stCharacter(); };
   window.getOneCharacter = function () { return stCharacter(); };
+  /**
+   * `this_chid` is a character id here, not an array index, so the same character is reachable
+   * both as `characters[0]` and `characters["card-id"]`. Tavern tools index by id and would
+   * otherwise report "SillyTavern character is unavailable".
+   */
+  function charactersList() {
+    var list = [stCharacter()];
+    list[currentCharacterId()] = list[0];
+    return list;
+  }
   window.getCurrentChatId = function () { return D.storyId || ""; };
   window.getRequestHeaders = function () { return {}; };
   window.getWorldbook = function (name) { return clone(worldbooks[name] || D.worldbook || {}); };
   window.getWorldbookNames = function () { return Object.keys(worldbooks); };
   window.loadWorldbook = function (name) { return Promise.resolve(clone(worldbooks[name] || {})); };
   window.createOrReplaceWorldbook = function (name, data) { if (name) worldbooks[String(name)] = clone(data || {}); return Promise.resolve(true); };
-  window.getCurrentCharacterId = function () { return String((D.characterData && D.characterData.id) || D.character || "mio"); };
+  // One stable id for every character-identity surface: Studio/Workshop tooling compares
+  // `SillyTavern.getContext().characterId` with `getCurrentCharacterId()`, so they must agree.
+  function currentCharacterId() {
+    var data = D.characterData && typeof D.characterData === "object" ? D.characterData : {};
+    return String(data.id || D.character || "mio");
+  }
+  window.getCurrentCharacterId = function () { return currentCharacterId(); };
   window.getCurrentCharacterName = function () { return D.character || ""; };
   window.getCharWorldbookNames = function () { return { primary: Object.keys(worldbooks)[0] || "", additional: [] }; };
   window.setCurrentCharLorebooks = function (lorebooks) { if (lorebooks && lorebooks.primary) currentWorldbook = String(lorebooks.primary); return Promise.resolve(); };
@@ -463,19 +579,101 @@
   window.sendMessage = function (text) { if (!String(text || "").trim()) throw new Error("消息不能为空"); host("send", String(text)); return Promise.resolve(); };
   var eventSource = { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit, removeListener: window.eventRemoveListener };
   var extensionSettings = {}; // Page-local stub, never claims to persist ST extension settings.
+  // SillyTavern prompt injections. A card asks the host to add system turns to the next
+  // generation; the app collects them right before building the prompt, so a "once" injection
+  // is used by exactly one request. `getExtensionPrompt`/`setExtensionPrompt` keep the older
+  // Tavern Helper shape for cards that only manage one slot at a time.
   var extensionPrompts = {};
-  window.getExtensionPrompt = function (key) { return extensionPrompts[key]; };
-  window.setExtensionPrompt = function (key, value) { if (!safeKey(String(key))) throw new Error("无效扩展提示词名"); extensionPrompts[key] = value; return value; };
+  var injectionOrder = 0;
+  function normalizeInjection(prompt, once) {
+    if (!prompt || typeof prompt !== "object") throw new TypeError("injectPrompts 需要提示词对象");
+    var id = String(prompt.id || "").trim();
+    if (!id || !safeKey(id)) throw new Error("无效的注入提示词 id");
+    var position = String(prompt.position || "in_chat");
+    var depth = Number(prompt.depth);
+    return {
+      id: id,
+      position: position,
+      depth: Number.isFinite(depth) && depth >= 0 ? Math.floor(depth) : 0,
+      role: ["system", "user", "assistant"].includes(prompt.role) ? prompt.role : "system",
+      content: String(prompt.content === undefined || prompt.content === null ? "" : prompt.content),
+      should_scan: prompt.should_scan !== false,
+      once: !!once,
+      order: ++injectionOrder
+    };
+  }
+  function applyInjection(entry) {
+    if (entry.position === "none" || !entry.content.trim()) { extensionPrompts[entry.id] = entry; return; }
+    extensionPrompts[entry.id] = entry;
+  }
+  window.injectPrompts = function (prompts, options) {
+    if (!Array.isArray(prompts)) throw new TypeError("injectPrompts 需要提示词数组");
+    var once = !!(options && options.once);
+    var applied = prompts.map(function (prompt) { return normalizeInjection(prompt, once); });
+    applied.forEach(applyInjection);
+    return { uninject: function () { applied.forEach(function (entry) { delete extensionPrompts[entry.id]; }); } };
+  };
+  window.uninjectPrompts = function (ids) {
+    if (!Array.isArray(ids)) return;
+    ids.forEach(function (id) { delete extensionPrompts[String(id)]; });
+  };
+  function collectedPrompts(consumeOnce) {
+    var out = [];
+    Object.keys(extensionPrompts).forEach(function (id) {
+      var entry = extensionPrompts[id];
+      if (!entry || entry.position === "none" || !String(entry.content).trim()) return;
+      out.push({ id: entry.id, position: entry.position, depth: entry.depth, role: entry.role, content: entry.content, should_scan: entry.should_scan, once: entry.once, order: entry.order });
+      if (consumeOnce && entry.once) delete extensionPrompts[id];
+    });
+    return out.sort(function (a, b) { return a.order - b.order; });
+  }
+  window.getExtensionPrompt = function (key) { var entry = extensionPrompts[key]; return entry ? entry.content : undefined; };
+  window.setExtensionPrompt = function (key, value) {
+    if (!safeKey(String(key))) throw new Error("无效扩展提示词名");
+    if (value === undefined || value === null || String(value).trim() === "") { delete extensionPrompts[key]; return value; }
+    extensionPrompts[key] = normalizeInjection({ id: key, content: String(value) }, false);
+    return value;
+  };
+  // Native starts a generation by asking the host to run its pre-generation hooks, then reads
+  // the injections the hooks published. The reply travels back through MioHost.injected.
+  window.__mioGenerationStarted = function () {
+    var args = ["normal", {}, false];
+    emit(window.tavern_events.GENERATION_STARTED, { __mioEventArgs: true, args: args });
+    emit(window.tavern_events.GENERATION_AFTER_COMMANDS, { __mioEventArgs: true, args: args });
+    setTimeout(function () {
+      host("injected", JSON.stringify({ prompts: collectedPrompts(true) }));
+    }, 0);
+    return true;
+  };
+  function finishGeneration(name) {
+    emit(name, { __mioEventArgs: true, args: ["normal", {}, false] });
+    collectedPrompts(true);
+  }
+  window.__mioGenerationEnded = function () { finishGeneration(window.tavern_events.GENERATION_ENDED); host("injected", JSON.stringify({ prompts: [] })); return true; };
+  window.__mioGenerationStopped = function () { finishGeneration(window.tavern_events.GENERATION_STOPPED); host("injected", JSON.stringify({ prompts: [] })); return true; };
+  // STscript script buttons are a Tavern-side UI affordance; keep them page-local.
+  var scriptButtons = [];
+  window.getScriptButtons = function () { return clone(scriptButtons); };
+  window.setScriptButtons = function (buttons) { scriptButtons = Array.isArray(buttons) ? clone(buttons) : []; return clone(scriptButtons); };
+  window.appendInexistentScriptButtons = function (buttons) {
+    (Array.isArray(buttons) ? buttons : []).forEach(function (button) {
+      var name = String((button && button.name) || button || "");
+      if (!name || scriptButtons.some(function (item) { return String(item && item.name) === name; })) return;
+      scriptButtons.push(clone(button));
+    });
+    return clone(scriptButtons);
+  };
   window.SillyTavern = {
     chat: messages,
     characters: [],
     SlashCommandParser: SlashCommandParser,
     SlashCommand: SlashCommand,
     getContext: function () { return {
-      chat: messages, characters: [stCharacter()], character: stCharacter(), getOneCharacter: window.getOneCharacter,
-      name1: D.user || "我", name2: D.character || "", chatId: D.storyId || "", characterId: 0, this_chid: 0,
+      chat: messages, characters: charactersList(), character: stCharacter(), getOneCharacter: window.getOneCharacter,
+      name1: D.user || "我", name2: D.character || "", chatId: D.storyId || "", characterId: currentCharacterId(), this_chid: currentCharacterId(),
       getCurrentChatId: window.getCurrentChatId, getRequestHeaders: window.getRequestHeaders,
       eventSource: eventSource, eventTypes: EVENTS, extensionSettings: extensionSettings,
+      chatMetadata: window.SillyTavern.chatMetadata,
       extensionPrompts: extensionPrompts, getExtensionPrompt: window.getExtensionPrompt, setExtensionPrompt: window.setExtensionPrompt,
       SlashCommandParser: SlashCommandParser, SlashCommand: SlashCommand,
       registerSlashCommand: window.registerSlashCommand, getButtonEvent: window.getButtonEvent, readButtonEvent: window.readButtonEvent,
@@ -492,7 +690,39 @@
     }; },
     eventSource: eventSource, eventTypes: EVENTS
   };
-  window.SillyTavern.characters = [stCharacter()];
+  window.SillyTavern.characters = charactersList();
+  // Extensions sometimes call these off the top-level object instead of `getContext()`.
+  window.SillyTavern.getCurrentChatId = window.getCurrentChatId;
+  window.SillyTavern.getCurrentCharacterId = function () { return currentCharacterId(); };
+  window.SillyTavern.getCurrentCharacterName = window.getCurrentCharacterName;
+  window.SillyTavern.getRequestHeaders = window.getRequestHeaders;
+  window.SillyTavern.characterId = currentCharacterId();
+  window.SillyTavern.extensionSettings = extensionSettings;
+  window.SillyTavern.chatMetadata = {};
+
+  var macroRegistry = Object.create(null);
+  window.SillyTavern.registerMacro = function (name, fn) { if (typeof fn === "function") macroRegistry[String(name).toLowerCase()] = fn; };
+  window.SillyTavern.unregisterMacro = function (name) { delete macroRegistry[String(name).toLowerCase()]; };
+  window.SillyTavern.getCurrentLocale = function () { return "zh-CN"; };
+  window.SillyTavern.getChatCompletionModel = function () { return D.model || ""; };
+  window.SillyTavern.chatCompletionSettings = {};
+  window.SillyTavern.loadWorldInfo = function (name) { return Promise.resolve(clone(worldbooks[name] || worldbooks[currentWorldbook] || D.worldbook || {})); };
+  window.SillyTavern.saveWorldInfo = function () { return Promise.resolve({}); };
+  window.SillyTavern.saveChat = function () { return Promise.resolve(); };
+  window.SillyTavern.updateWorldInfoList = function () { return Promise.resolve(); };
+  window.SillyTavern.getCharacterCardFields = function () {
+    return { name: D.character || "", description: (D.characterData && D.characterData.description) || "", personality: (D.characterData && D.characterData.personality) || "", scenario: (D.characterData && D.characterData.scenario) || "", mes_example: (D.characterData && D.characterData.mes_example) || "" };
+  };
+  window.SillyTavern.POPUP_TYPE = { TEXT: 1, CONFIRM: 2, INPUT: 3 };
+  window.SillyTavern.POPUP_RESULT = { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null };
+  // Popups have no native surface here; behaving as "dismissed" keeps callers on their fallback path.
+  window.SillyTavern.callGenericPopup = function () { return Promise.resolve(null); };
+  window.SillyTavern.ToolManager = { registerFunctionTool: function () {}, unregisterFunctionTool: function () {}, hasTool: function () { return false; }, isToolCallSupported: function () { return false; } };
+  window.SillyTavern.unregisterFunctionTool = function () {};
+  window.SillyTavern.saveSettingsDebounced = function () {};
+  window.SillyTavern.reloadCurrentChat = function () { return Promise.resolve(); };
+  window.SillyTavern.selectCharacterById = function () { return Promise.resolve(); };
+  window.SillyTavern.reloadWorldInfoEditor = function () { return Promise.resolve(); };
   // Some tools read the parser off the top-level SillyTavern object rather than getContext().
   window.SillyTavern.SlashCommandParser = SlashCommandParser;
   window.SillyTavern.SlashCommand = SlashCommand;
@@ -507,6 +737,13 @@
     return props;
   };
   SlashCommand.parser = SlashCommandParser;
+  function commandList() {
+    return Object.keys(dynamicCommands).map(function (key) {
+      var definition = dynamicCommands[key] || {};
+      return { name: String(definition.name || key), aliases: (definition.aliases || []).map(String), help: String(definition.helpString || definition.help || "") };
+    });
+  }
+  window.__mioCommands = commandList;
   window.registerSlashCommand = function (definition) {
     if (!definition || !definition.name || typeof definition.callback !== "function") throw new Error("registerSlashCommand 需要 name 和 callback");
     var names = [definition.name].concat(definition.aliases || []);
@@ -518,9 +755,9 @@
       dynamicCommands[key] = definition;
       SlashCommandParser.commands[key] = definition;
     });
+    try { host("commands", JSON.stringify(commandList())); } catch (_) {}
     return definition.name;
   };
-  window.eventMakeFirst = window.eventOn;
   window.getButtonEvent = function (name) { return "mio:button:" + String(name || "default"); };
   window.readButtonEvent = function (name) { return "mio:button:" + String(name || "default"); };
   window.initializeGlobal = function (name, value) {
@@ -533,9 +770,12 @@
   // host already provides, so report the level the bridge is compatible with.
   window.getTavernHelperVersion = function () { return "3.4.17"; };
   window.getScriptId = function () { return "mio-card"; };
-  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getOneCharacter", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "getCurrentChatId", "getRequestHeaders", "getScriptTrees", "getScriptTree", "replaceScriptTrees", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventMakeFirst", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion"];
+  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getOneCharacter", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "getCurrentChatId", "getRequestHeaders", "getScriptTrees", "getScriptTree", "replaceScriptTrees", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventMakeFirst", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "injectPrompts", "uninjectPrompts", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
   window.TavernHelper = {};
   helperNames.forEach(function (name) { window.TavernHelper[name] = window[name]; });
+  window.TavernHelper.tavern_events = window.tavern_events;
+  window.TavernHelper.getExtensionPrompt = window.getExtensionPrompt;
+  window.TavernHelper.setExtensionPrompt = window.setExtensionPrompt;
   window.getvar = function (key) { return enabled("mvu") ? clone(variables[key]) : undefined; };
   window.setvar = function (key, value) { if (!enabled("mvu")) throw new Error("MVU 插件已关闭"); if (!safeKey(key)) throw new Error("无效变量名"); variables[key] = value; return setVariables(variables); };
   window.__MIO_SESSION__ = true;

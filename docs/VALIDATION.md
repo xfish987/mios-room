@@ -1,5 +1,29 @@
 # 开发预览验收
 
+## 0.5.3 外链运行时、注入提示词与卡片命令入口（2026-11-26）
+
+- 背景：`道渊小手机` 日志报 `CDN 外链运行时加载失败`。排查结论：CDN 本身可达（`gcore/testingcf.jsdelivr.net` 的 5.8 MB 运行时、`cdn.daoyuan.mayuworld.com` 的 workshop/term 模块都能 200），真正原因是运行时 import 后**在求值阶段抛错**——它要求 `injectPrompts` + `tavern_events.GENERATION_AFTER_COMMANDS`，宿主没有。
+- 桥补齐：
+  - `tavern_events`（真实 ST 事件名）与 `TavernHelper.tavern_events`；`GENERATION_*`、`MESSAGE_*`、`CHAT_CHANGED`、`APP_READY` 等常量。
+  - `injectPrompts(prompts, { once })` / `uninjectPrompts(ids)`，支持 `in_chat` + `depth` + `role` + `should_scan`，返回 `{ uninject }`；`getExtensionPrompt` / `setExtensionPrompt` 改为同一份注入表。
+  - `eventMakeFirst` 由宿主自己排序（真实 DOM 在 document 目标上不保证捕获先于冒泡）；监听器不再依赖 DOM 派发，`emit` 先按顺序调用再派发 `CustomEvent`。
+  - `SillyTavern` 顶层静态面（`loadWorldInfo`、`saveSettingsDebounced`、`registerMacro`、`getCharacterCardFields`、`ToolManager`、`callGenericPopup` 等），角色列表同时支持下标与卡 id 取卡；`getContext().characterId` / `this_chid` 与 `getCurrentCharacterId()` 统一。
+  - lodash 子集扩到 MVU 运行时实际使用的集合（`intersectionBy`、`mergeWith`、`omit`、`range`、`times`、`union`、`remove`、`escape` 等），`_.intersectionBy is not a function` 已消失。
+- 生成链路：发送前宿主触发 `GENERATION_AFTER_COMMANDS`，桥在下一 tick 通过 `MioHost.injected` 回传注入内容；`MioViewModel.send` 经 `CardSession.GenerationInjections` 收集（2.5 秒上限）后交给 `PromptEngine.build`，按 `depth` 插入历史，`once` 只消费一次；生成结束调用 `__mioGenerationEnded` 触发 `GENERATION_ENDED` 并清理。
+- 触摸：收起卡片后宿主 WebView 不再参与 `dispatchTouchEvent`。此前 `isEnabled=false` 的 WebView 仍会消费点击，导致标题栏、故事菜单与输入框点不动。
+- 卡片命令入口：标题栏 ✦（`testTag card-commands`）列出卡片注册的命令与说明，也支持手输斜杠命令；`/dymod` 从 UI 触发。
+- 单元测试：`.\gradlew.bat --no-daemon :app:testDebugUnitTest` 通过，191 项 / 0 失败（新增 `PromptEngine` 注入深度、`CardSession` 命令解析/注入解析/收集器）。
+- 桥测试：`node scripts/test-tavern-bridge.cjs` 通过；新增 `tavern_events`、注入 once 语义、`eventMakeFirst` 顺序、命令上报、`characters` 双索引断言。
+- 构建：`.\scripts\build-release.ps1 -LocalSigning` 通过：191 项单测、`assembleRelease`、`lintRelease`（0 errors / 40 warnings）；v2 签名通过，证书 SHA-256 仍为 `82d7121a…142e`。
+- 交付包：`release/mios-room-0.5.3-release.apk`，91,383,246 字节，SHA-256 `4d66a8a267fe2eb2960d778551f0cf300da3641607436351bbad53b36dc68bf7`。
+- 模拟器（emulator-5554，Android 36，release 0.5.3 / versionCode 27）：
+  - 《道渊》阅读页不再出现 `[道渊小手机] CDN 外链运行时加载失败`；`道渊玉简`、Workshop 控制器、`__DaoYuanWorkshopTavernBridge__` 均加载。
+  - 标题栏 ✦ 打开「卡片命令」，列出 `/dymod`（`output/qa/0.5.3-01-card-commands.png`）。
+  - 执行 `/dymod` 后打开卡片浮层可见远端工坊：`Configuration · Connected`、`Read character` 按钮（`output/qa/0.5.3-03-workshop-panel.png`）。
+  - 读卡仍失败，界面诊断：`Read character failed: The character changed while reading … Diagnostic stage: Read current character content, reason: Current character changed during reading.`（debug 版 logcat 对应 `WorkshopTavernHostError: Workshop Tavern session character changed`）。已用 CDP 确认宿主两次 `getCurrentCharacterId()` 都返回 `card-daoyuan-5-5-7`，故该判定来自远端控制器自身的会话握手，未能定位。
+  - 收起卡片后阅读器恢复可点，入口重新出现（`output/qa/0.5.3-04-closed.png`）。
+- 未验证 / 边界：注入提示词的真实 API 端到端生成（本机无 API Key）；Workshop 快照与正则/脚本/世界书写回；`道渊小手机` 远端清单不可达时的回退；实体手机、长会话、多卡并发。MVU 读角色卡世界书仍报 `无法读取角色世界书"当前世界书"`（宿主 `loadWorldInfo` 已存在，形状可能与 MVU 期望不一致），卡片面板自身仍可用。
+
 ## 0.5.2 会话级卡片运行时与 Workshop 公共能力（2026-11-26）
 
 - 实现：阅读器每段故事只创建一个卡片宿主 WebView；宿主持有 `#chat`、`SillyTavern` / `TavernHelper`，同源 runner iframe 执行卡片 `tavern_helper` 脚本。翻页、打开/收起悬浮层不重建脚本上下文。

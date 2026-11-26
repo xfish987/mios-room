@@ -13,7 +13,7 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
     createElement() { return { style: {}, appendChild() {}, addEventListener() {}, setAttribute() {}, id: '' }; },
     documentElement: { appendChild() {} },
   };
-  const hostMethods = ['send', 'draft', 'regenerate', 'writeVariables', 'toast'];
+  const hostMethods = ['send', 'draft', 'regenerate', 'writeVariables', 'toast', 'injected', 'commands'];
   if (relay) hostMethods.push('slash');
   const context = { document, setTimeout: fn => fn(), CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     __MIO__: { plugins, recentToasts, variables: {}, messages: [{ message_id: 0, role: 'assistant', message: 'hello' }], user: 'Player', character: 'Mio', model: 'local-test' },
@@ -60,11 +60,20 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
   w.SillyTavern.getContext().SlashCommandParser.addCommandObject({ name: 'public-command', callback: () => 'public-ok' });
   assert.equal(await w.triggerSlash('/public-command'), 'public-ok');
   assert.equal(w.getExtensionPrompt('missing'), undefined);
-  w.setExtensionPrompt('state', { enabled: true });
-  assert.equal(w.SillyTavern.getContext().extensionPrompts.state.enabled, true);
+  w.setExtensionPrompt('state', 'enabled');
+  assert.equal(w.getExtensionPrompt('state'), 'enabled');
+  assert.equal(w.SillyTavern.getContext().extensionPrompts.state.content, 'enabled');
   w.initializeGlobal('WorkshopTestAPI', { ok: true });
   assert.equal(w.WorkshopTestAPI.ok, true);
   assert.equal(w.getCurrentCharacterId(), 'Mio');
+  assert.equal(w.SillyTavern.getContext().characterId, w.getCurrentCharacterId());
+  assert.equal(w.SillyTavern.getContext().this_chid, w.getCurrentCharacterId());
+  assert.equal(w.SillyTavern.characters[w.getCurrentCharacterId()].name, 'Mio');
+  assert.equal(w.tavern_events.GENERATION_AFTER_COMMANDS, 'generation_after_commands');
+  assert.equal(w.TavernHelper.tavern_events, w.tavern_events);
+  assert.equal(typeof w.injectPrompts, 'function');
+  assert.equal(typeof w.uninjectPrompts, 'function');
+  assert.deepEqual(w.appendInexistentScriptButtons([{ name: '快照' }, { name: '快照' }]).length, 1);
   assert.equal(JSON.stringify(w.getCharWorldbookNames()), JSON.stringify({ primary: '', additional: [] }));
   assert.equal(typeof w.getWorldbookNames, 'function');
   w.replaceScriptTrees([{ name: 'Zod', content: 'z.object({})' }]);
@@ -151,5 +160,46 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
   quiet.w.toastr.success('新的提示');
   assert.deepEqual(quiet.calls.filter(x => x[0] === 'toast'), [['toast', '新的提示']]);
   assert.equal(quiet.w.getTavernHelperVersion(), '3.4.17');
-  console.log('Tavern bridge behavior checks passed (pipelines, variables, conditions, local edits, plugin gates, duplicate toasts).');
+
+  // Prompt injections: a card publishes system turns before a generation and the host collects
+  // them exactly once. A second request must not repeat a `once` injection.
+  const inject = load();
+  const collected = () => JSON.parse(inject.calls.filter(x => x[0] === 'injected').at(-1)[1]).prompts;
+  assert.equal(inject.w.__mioGenerationStarted(), true);
+  assert.deepEqual(collected(), []);
+  inject.w.injectPrompts([{ id: 'format', position: 'in_chat', depth: 1, role: 'system', content: '保持格式', should_scan: true }], { once: true });
+  inject.w.__mioGenerationStarted();
+  assert.equal(collected().length, 1);
+  assert.equal(collected()[0].content, '保持格式');
+  assert.equal(collected()[0].depth, 1);
+  inject.w.__mioGenerationStarted();
+  assert.deepEqual(collected(), []);
+  const persistent = inject.w.injectPrompts([{ id: 'always', content: '常驻' }]);
+  inject.w.__mioGenerationStarted();
+  assert.equal(collected()[0].id, 'always');
+  inject.w.__mioGenerationStarted();
+  assert.equal(collected().length, 1);
+  persistent.uninject();
+  inject.w.__mioGenerationStarted();
+  assert.deepEqual(collected(), []);
+  inject.w.injectPrompts([{ id: 'skip', position: 'none', content: '忽略' }]);
+  inject.w.__mioGenerationStarted();
+  assert.deepEqual(collected(), []);
+  assert.throws(() => inject.w.injectPrompts([{ content: '没有 id' }]), /id/);
+  assert.throws(() => inject.w.injectPrompts('not-an-array'), /数组/);
+  // Card commands are reported to the shell so the reader can offer them without knowledge of
+  // which command a card registers.
+  inject.w.registerSlashCommand({ name: 'dymod', aliases: ['workshop'], helpString: '打开工坊', callback: () => 'ok' });
+  const reported = JSON.parse(inject.calls.filter(x => x[0] === 'commands').at(-1)[1]);
+  assert.equal(reported.find(row => row.name === 'dymod').help, '打开工坊');
+  assert.deepEqual(reported.find(row => row.name === 'dymod').aliases, ['workshop']);
+  // eventMakeFirst handlers run before ordinary ones.
+  const order = [];
+  inject.w.eventOn(inject.w.tavern_events.GENERATION_AFTER_COMMANDS, () => order.push('normal'));
+  inject.w.eventMakeFirst(inject.w.tavern_events.GENERATION_AFTER_COMMANDS, () => order.push('first'));
+  inject.w.__mioGenerationStarted();
+  assert.deepEqual(order, ['first', 'normal']);
+  inject.w.__mioGenerationEnded();
+  assert.equal(collected().length, 0);
+  console.log('Tavern bridge behavior checks passed (pipelines, variables, conditions, local edits, plugin gates, duplicate toasts, prompt injections, command registry).');
 })().catch(error => { console.error(error); process.exitCode = 1; });

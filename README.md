@@ -2,6 +2,15 @@
 
 本地优先的原生 Android AIRP 阅读应用。Kotlin + Jetpack Compose，无 React、账号、自建服务端或遥测；仅消息正文使用受限本地 WebView 渲染 Markdown / HTML / CSS / JavaScript。只有用户调用 AI 功能时联网。
 
+## 0.5.3 外链运行时可用与卡片命令入口
+
+- `道渊小手机` 一类外链运行时不再报 `CDN 外链运行时加载失败`：宿主补齐了它与 `道渊工坊` 依赖的 `tavern_events`、`generation_*` 事件、`injectPrompts` / `uninjectPrompts`、`eventMakeFirst`、`SillyTavern` 顶层静态接口与更大的 lodash 子集，jsDelivr / cdn.daoyuan.mayuworld.com 的 ES module 正常 import。
+- 卡片的注入提示词真正进入请求：发送前宿主触发 `GENERATION_AFTER_COMMANDS`，读取卡片注入的 system 条目，按 `depth` 插入 `PromptEngine` 的聊天历史；`once` 注入只用于一次生成，2.5 秒无响应则照常发送。
+- 新增通用「卡片命令」入口（标题栏 ✦）：列出卡片用 `registerSlashCommand` 注册的命令与说明，也可直接输入斜杠命令。`/dymod` 已可从 UI 触发，不再依赖 adb / CDP。
+- 修复收起卡片后宿主 WebView 吞掉阅读器点击的问题：收起状态下它不再参与触摸分发，标题栏按钮、故事菜单与输入框恢复可点。
+- `getContext()` 的 `characterId` / `this_chid` 与 `getCurrentCharacterId()` 统一为同一个稳定卡 id，`characters` 同时支持按下标与按 id 取卡。
+- Workshop：`/dymod` 可打开远端工坊界面（`daoyuan.mayuworld.com/workshop`，界面显示 Connected）；读卡阶段仍返回「角色在读取过程中改变」诊断，写回链路未完成。详见 `docs/PLUGINS.md`。
+
 ## 0.5.2 会话级卡片运行时
 
 - 卡片 `tavern_helper` 脚本改为故事级宿主 + 同源 runner iframe，只执行一次；翻页不再重建引擎或重复 import。宿主提供 `#chat`、父窗口 `SillyTavern` / `TavernHelper` 与公共斜杠命令/世界书接口，`/dymod` 一类卡片命令可注册。
