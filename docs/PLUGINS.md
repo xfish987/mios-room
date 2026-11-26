@@ -88,7 +88,7 @@ Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控�
 - 角色身份统一：`getContext().characterId` / `this_chid` 与 `getCurrentCharacterId()` 返回同一个稳定卡 id，`characters` 既可按下标也可按 id 取到同一张卡（工坊按 `characters[characterId]` 取卡）。
 - 体验修复：收起卡片后宿主 WebView 不再参与触摸分发。此前它虽然 `isEnabled=false`，仍会吞掉标题栏按钮、故事菜单与输入框的点击。
 - 卡片命令入口：标题栏 ✦ 列出 `registerSlashCommand` 注册的命令（名称、别名、说明），也支持手输斜杠命令。`/dymod` 已能从 UI 触发；是否弹出悬浮层仍由卡片自己的 DOM 决定。
-- 仍未完成：Workshop 读卡在 `Read current character content` 阶段返回「角色在读取过程中改变」诊断（界面上显示 “The character changed while reading”），写入链路（正则/脚本/世界书写回）尚未实现。
+- 仍未完成：Workshop 读卡在 `content-projection` 阶段返回 `character-changed`（界面 “The character changed while reading”，诊断 `Error code: host-incompatible / Reason: character-changed`），写入链路（正则/脚本/世界书写回）尚未实现。已排除宿主 id 抖动与角色对象身份问题，详见 `HANDOVER-UNFINISHED-0.5.3.md`。
 
 
 ## 插件管理页

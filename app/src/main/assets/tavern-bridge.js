@@ -530,7 +530,7 @@
 
   window.substitudeMacros = function (text) { return macro(text, ""); };
   window.getLastMessageId = function () { return messages.length - 1; };
-  function stCharacter() {
+  function buildCharacter() {
     var data = clone(D.characterData || {});
     data.name = data.name || D.character || "";
     data.description = data.description || "";
@@ -542,18 +542,35 @@
     data.data = data.data && typeof data.data === "object" ? data.data : {};
     return data;
   }
+  /*
+   * SillyTavern keeps one character object per open chat: `context.character` is literally
+   * `characters[this_chid]`, and repeated `getContext()` calls hand back the same instances.
+   * Tooling that pins a character and later verifies it compares those references, so handing
+   * out a fresh clone per call reads as "the character changed". Keep one shared instance and
+   * only rebuild it when the session payload changes.
+   */
+  var sharedCharacter = null;
+  var sharedCharacters = null;
+  function characterObject() {
+    if (!sharedCharacter) sharedCharacter = buildCharacter();
+    return sharedCharacter;
+  }
+  function charactersList() {
+    if (!sharedCharacters) {
+      var list = [characterObject()];
+      list[currentCharacterId()] = list[0];
+      sharedCharacters = list;
+    }
+    return sharedCharacters;
+  }
+  function resetCharacterCaches() {
+    sharedCharacter = null;
+    sharedCharacters = null;
+  }
+  // Tavern Helper helpers hand out copies; cards are allowed to mutate what they got.
+  function stCharacter() { return clone(characterObject()); }
   window.getCharacter = function () { return stCharacter(); };
   window.getOneCharacter = function () { return stCharacter(); };
-  /**
-   * `this_chid` is a character id here, not an array index, so the same character is reachable
-   * both as `characters[0]` and `characters["card-id"]`. Tavern tools index by id and would
-   * otherwise report "SillyTavern character is unavailable".
-   */
-  function charactersList() {
-    var list = [stCharacter()];
-    list[currentCharacterId()] = list[0];
-    return list;
-  }
   window.getCurrentChatId = function () { return D.storyId || ""; };
   window.getRequestHeaders = function () { return {}; };
   window.getWorldbook = function (name) { return clone(worldbooks[name] || D.worldbook || {}); };
@@ -669,7 +686,7 @@
     SlashCommandParser: SlashCommandParser,
     SlashCommand: SlashCommand,
     getContext: function () { return {
-      chat: messages, characters: charactersList(), character: stCharacter(), getOneCharacter: window.getOneCharacter,
+      chat: messages, characters: charactersList(), character: characterObject(), getOneCharacter: window.getOneCharacter,
       name1: D.user || "我", name2: D.character || "", chatId: D.storyId || "", characterId: currentCharacterId(), this_chid: currentCharacterId(),
       getCurrentChatId: window.getCurrentChatId, getRequestHeaders: window.getRequestHeaders,
       eventSource: eventSource, eventTypes: EVENTS, extensionSettings: extensionSettings,
@@ -789,6 +806,7 @@
     var nextMessages = Array.isArray(data.messages) ? clone(data.messages) : [];
     D = data;
     window.__MIO__ = data;
+    resetCharacterCaches();
     try {
       Array.prototype.forEach.call(document.querySelectorAll("iframe"), function (frame) {
         try { if (frame.contentWindow && typeof frame.contentWindow.__mioParentUpdate === "function") frame.contentWindow.__mioParentUpdate(data); } catch (_) {}

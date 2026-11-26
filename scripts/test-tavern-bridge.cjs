@@ -69,6 +69,12 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
   assert.equal(w.SillyTavern.getContext().characterId, w.getCurrentCharacterId());
   assert.equal(w.SillyTavern.getContext().this_chid, w.getCurrentCharacterId());
   assert.equal(w.SillyTavern.characters[w.getCurrentCharacterId()].name, 'Mio');
+  // One character instance per session: `context.character` is `characters[this_chid]`, and the
+  // same object survives repeated reads. Tooling pins it and later verifies the reference.
+  const firstContext = w.SillyTavern.getContext();
+  assert.equal(firstContext.character, firstContext.characters[0]);
+  assert.equal(w.SillyTavern.getContext().character, firstContext.character);
+  assert.equal(w.SillyTavern.getContext().characters, firstContext.characters);
   assert.equal(w.tavern_events.GENERATION_AFTER_COMMANDS, 'generation_after_commands');
   assert.equal(w.TavernHelper.tavern_events, w.tavern_events);
   assert.equal(typeof w.injectPrompts, 'function');

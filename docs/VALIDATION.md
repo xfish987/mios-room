@@ -15,12 +15,14 @@
 - 单元测试：`.\gradlew.bat --no-daemon :app:testDebugUnitTest` 通过，191 项 / 0 失败（新增 `PromptEngine` 注入深度、`CardSession` 命令解析/注入解析/收集器）。
 - 桥测试：`node scripts/test-tavern-bridge.cjs` 通过；新增 `tavern_events`、注入 once 语义、`eventMakeFirst` 顺序、命令上报、`characters` 双索引断言。
 - 构建：`.\scripts\build-release.ps1 -LocalSigning` 通过：191 项单测、`assembleRelease`、`lintRelease`（0 errors / 40 warnings）；v2 签名通过，证书 SHA-256 仍为 `82d7121a…142e`。
-- 交付包：`release/mios-room-0.5.3-release.apk`，91,383,246 字节，SHA-256 `4d66a8a267fe2eb2960d778551f0cf300da3641607436351bbad53b36dc68bf7`。
+- 交付包：`release/mios-room-0.5.3-release.apk`，91,383,474 字节，SHA-256 `0edf7048450a34e5eca5161a62f31d9b534c469362999f0512cac590ce0eefe5`。
 - 模拟器（emulator-5554，Android 36，release 0.5.3 / versionCode 27）：
   - 《道渊》阅读页不再出现 `[道渊小手机] CDN 外链运行时加载失败`；`道渊玉简`、Workshop 控制器、`__DaoYuanWorkshopTavernBridge__` 均加载。
   - 标题栏 ✦ 打开「卡片命令」，列出 `/dymod`（`output/qa/0.5.3-01-card-commands.png`）。
   - 执行 `/dymod` 后打开卡片浮层可见远端工坊：`Configuration · Connected`、`Read character` 按钮（`output/qa/0.5.3-03-workshop-panel.png`）。
-  - 读卡仍失败，界面诊断：`Read character failed: The character changed while reading … Diagnostic stage: Read current character content, reason: Current character changed during reading.`（debug 版 logcat 对应 `WorkshopTavernHostError: Workshop Tavern session character changed`）。已用 CDP 确认宿主两次 `getCurrentCharacterId()` 都返回 `card-daoyuan-5-5-7`，故该判定来自远端控制器自身的会话握手，未能定位。
+  - 读卡仍失败。界面复制的诊断载荷（工坊「Copy failure details」）：`Error code: host-incompatible`、`Operation: tavern_capture_snapshot`、`Stage: content-projection`、`Reason: character-changed`、`Outcome: not-modified`、`Tavern Ledger: not-read`。debug 版 logcat 对应 `WorkshopTavernHostError: Workshop Tavern session character changed`。
+  - 已排除：CDN/CSP/iframe origin（界面 `Connected`）、宿主 id 抖动（CDP 在 runner 与宿主分别包裹 `getCurrentCharacterId`，两次读卡都返回 `card-daoyuan-5-5-7`）、`characters[characterId]` 取卡（已加 id 键）、`context.character` 与 `characters[0]` 的对象身份（在 runner 与宿主都把两者改成同一实例并稳定跨调用，错误依旧）。因此该判定来自工坊自己的 `content-projection`，不是宿主读数。
+  - 顺带修正：`getContext().character` 现在与 `characters[characterId]` 是同一个实例，且同一会话内跨调用稳定；`getCharacter()` / `getOneCharacter()` 仍返回副本。这是与 SillyTavern 对齐的保真修复（未解决读卡失败）。
   - 收起卡片后阅读器恢复可点，入口重新出现（`output/qa/0.5.3-04-closed.png`）。
 - 未验证 / 边界：注入提示词的真实 API 端到端生成（本机无 API Key）；Workshop 快照与正则/脚本/世界书写回；`道渊小手机` 远端清单不可达时的回退；实体手机、长会话、多卡并发。MVU 读角色卡世界书仍报 `无法读取角色世界书"当前世界书"`（宿主 `loadWorldInfo` 已存在，形状可能与 MVU 期望不一致），卡片面板自身仍可用。
 

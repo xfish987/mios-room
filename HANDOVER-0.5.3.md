@@ -2,7 +2,7 @@
 
 > 交接对象：下一个继续完成「Workshop 读卡/写回」的对话。
 > 工作目录：`D:\tools\mios-room`
-> 基线：`0.5.3` / `versionCode=27`；`release/mios-room-0.5.3-release.apk`（91,383,246 B，SHA-256 `4d66a8a2…8bf7`）
+> 基线：`0.5.3` / `versionCode=27`；`release/mios-room-0.5.3-release.apk`（91,383,474 B，SHA-256 `0edf7048…efe5`）
 > 上一位的交接在 `HANDOVER-0.5.2.md`，本文件只写 0.5.2 → 0.5.3 的变化与新的边界。
 
 ---
@@ -52,12 +52,25 @@
 
 ### P0：Workshop 读卡报「角色在读取过程中改变」
 
+> 这一节的深度版（证据、假设排除表、实验计划、验收标准）单独写在 **`HANDOVER-UNFINISHED-0.5.3.md`**，接着做时以那份为准。
+
 界面（`output/qa/0.5.3-03-workshop-panel.png`）：
 
 ```text
 Read character failed: The character changed while reading. Read it again.
 Diagnostic stage: Read current character content,
 reason: Current character changed during reading.
+```
+
+工坊「Copy failure details」的原始载荷：
+
+```text
+Error code：host-incompatible
+Operation：tavern_capture_snapshot
+Stage：content-projection
+Reason：character-changed
+Outcome：not-modified
+Tavern Ledger: not-read
 ```
 
 debug 版 logcat：
@@ -72,12 +85,10 @@ debug 版 logcat：
 - 不是 CDN、不是 CSP、不是 iframe origin（界面显示 `Connected`，postMessage 已通）。
 - 不是宿主 id 抖动：CDP 在 runner 里包了 `getCurrentCharacterId` / `getCurrentCharacterName` / `getCharWorldbookNames` / `SillyTavern.getContext`，两次读卡调用都返回 `card-daoyuan-5-5-7` / `《道渊》v5.5.7`。
 - 不是 `characters[characterId]` 取不到（已加 id 键，且改回数字 `0` 也复现同样错误）。
+- 不是 `context.character` 与 `characters[0]` 的对象身份（在 runner 与宿主都把两者替换为同一稳定实例，错误依旧）。
+- 宿主侧 `__DaoYuanWorkshopTavernBridge__` 在读卡期间一次都没被调用，数据由 card 侧 adapter 直接提供。
 
-下一步建议：
-
-1. 先抓「Copy failure details」内容。release 无 WebView 调试；debug 版（`app-debug.apk` 用 release key 重签后 `adb install -r`，见 §6）可用 CDP 在工坊 iframe 里 `navigator.clipboard.readText()` 或直接读它的 React state。
-2. 控制器把「读卡」拆成 pin → 读内容 → 复核。复核可能与 **消息/聊天**有关，而不只是角色：读卡期间 `__mioUpdate` 会推消息。可在 bridge 里临时冻结 `__mioUpdate` 的推送（或让 `getChatMessages` 在读取期间返回固定快照），看错误是否消失。这是目前最可疑但未验证的方向。
-3. 读卡通过后再看下一条错误，按 Workshop UI 的实际调用顺序补 `readWorkshopWorldbookSnapshot` / `captureWorkshopCharacterRegexes` / `mutateWorkshopCharacterRegexes` / `setWorkshopWorldbookEntriesEnabled` / `rebindWorkshopCharacterWorldbooks` 的**写回**语义（当前 card 侧 bridge 已把名字接出来，但宿主端只读不写）。
+下一步建议（详见未完成报告）：从 `content-projection` 入手，先拿到 pin 与复核两次的投影值；再试「读卡期间冻结 `__mioUpdate` / 世界书 / 脚本树」。
 
 ### P1：MVU 读取角色世界书失败
 

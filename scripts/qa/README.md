@@ -10,3 +10,9 @@
 - `cdp-debug.mjs <triggerExpr>`：`Debugger.setPauseOnExceptions` + 触发，打印暂停栈，用于抓被 `catch` 吞掉的异常。
 
 前置：`adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>`，然后 `http://127.0.0.1:9222/json` 应能列出目标。
+
+探测脚本（针对 Workshop 读卡问题保留，读失败时仍可用）：
+
+- `probe-copy-details.js`：hook `navigator.clipboard.writeText`，点工坊的「Copy failure details」，输出完整诊断载荷。
+- `probe-digest.js`：包裹 runner 里的角色/聊天/上下文接口，打印每次读数的摘要，用来判断数据是否抖动。
+- `probe-shared-character.js` / `probe-shared-character-host.js`：验证「`context.character` 与 `characters[chid]` 是否同一实例」这一假设（结论：不是读卡失败的原因）。
