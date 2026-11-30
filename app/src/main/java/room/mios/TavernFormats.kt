@@ -26,12 +26,17 @@ object CharacterCards {
             tavernHelperScripts = (((d["extensions"] as? JsonObject)?.get("tavern_helper") as? JsonObject)?.get("scripts") as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList(),
             outputFormat = (d["extensions"] as? JsonObject)?.str("output_format").orEmpty(),
             cardData = d, avatarPng = if (png) Base64.getEncoder().encodeToString(stripCardChunks(bytes)) else "",
+            chatBackground = (d["extensions"] as? JsonObject)?.str("mio_chat_background").orEmpty(),
             chatCharacter = (d["extensions"] as? JsonObject)?.bool("mio_chat_character") ?: false)
     }
-    fun json(c: Character): String {
-        val extensions = (c.cardData["extensions"] as? JsonObject ?: JsonObject(emptyMap())).changed("regex_scripts" to JsonArray(c.regexScripts), "output_format" to JsonPrimitive(c.outputFormat), "mio_chat_character" to JsonPrimitive(c.chatCharacter))
+    fun cardData(c: Character): JsonObject {
+        val extensions = (c.cardData["extensions"] as? JsonObject ?: JsonObject(emptyMap())).changed("regex_scripts" to JsonArray(c.regexScripts), "output_format" to JsonPrimitive(c.outputFormat), "mio_chat_background" to JsonPrimitive(c.chatBackground), "mio_chat_character" to JsonPrimitive(c.chatCharacter))
         val helper = ((c.cardData["extensions"] as? JsonObject)?.get("tavern_helper") as? JsonObject ?: JsonObject(emptyMap())).changed("scripts" to JsonArray(c.tavernHelperScripts))
         val data = c.cardData.changed("name" to JsonPrimitive(c.name), "description" to JsonPrimitive(c.description), "personality" to JsonPrimitive(c.personality), "scenario" to JsonPrimitive(c.scenario), "first_mes" to JsonPrimitive(c.greeting), "mes_example" to JsonPrimitive(c.examples), "system_prompt" to JsonPrimitive(c.systemPrompt), "post_history_instructions" to JsonPrimitive(c.postHistoryInstructions), "creator_notes" to JsonPrimitive(c.creatorNotes), "creator" to JsonPrimitive(c.creator), "character_version" to JsonPrimitive(c.characterVersion), "tags" to JsonArray(c.tags.map(::JsonPrimitive)), "alternate_greetings" to JsonArray(c.alternateGreetings.map(::JsonPrimitive)), "character_book" to c.book, "extensions" to extensions.changed("tavern_helper" to helper))
+        return data
+    }
+    fun json(c: Character): String {
+        val data = cardData(c)
         return buildJsonObject { put("spec", "chara_card_v3"); put("spec_version", "3.0"); put("data", data) }.toString()
     }
     private val signature = byteArrayOf(-119,80,78,71,13,10,26,10)
@@ -81,8 +86,19 @@ object CharacterCards {
 }
 
 object TavernPresets {
+    const val MAX_CHARS = 32_000_000
+
+    fun portable(preset: Preset, choices: Map<String, Boolean>): String {
+        val entries = preset.entries.map { entry ->
+            if (PromptEngine.isOption(entry)) entry.copy(enabled = choices[entry.id] ?: entry.enabled) else entry
+        }
+        return codec.encodeToString(Preset.serializer(), preset.copy(entries = entries)).also {
+            require(it.length <= MAX_CHARS) { "预设文件过大" }
+        }
+    }
+
     fun read(raw: String, name: String = "导入的预设"): Preset {
-        require(raw.length <= 4_000_000) { "预设文件过大" }
+        require(raw.length <= MAX_CHARS) { "预设文件过大" }
         val root = codec.parseToJsonElement(raw.removePrefix("\uFEFF")).jsonObject
         if (root["entries"] != null) return codec.decodeFromString<Preset>(raw)
         val prompts = root["prompts"]?.jsonArray ?: error("未找到 prompts")
@@ -99,6 +115,7 @@ object TavernPresets {
         var group = ""; var exclusive = false
         sorted = sorted.map { e ->
             if (e.name.contains("===")) { group = e.name.replace("=", "").trim(); exclusive = group.contains("选一") || group.contains("選一") || group.contains("人称") || group.contains("人稱") || group.contains("角色设定") || group.contains("字数"); e }
+            else if (e.extra.bool("optionHidden")) e.copy(optionName = "", exclusive = false)
             else if (!e.marker && group.isNotBlank() && !group.contains("固定") && e.content.isNotBlank()) e.copy(optionName = e.optionName.ifBlank { e.name }, group = e.group.ifBlank { group }, exclusive = e.exclusive || (exclusive && !e.content.contains("{{addvar::")))
             else e
         }

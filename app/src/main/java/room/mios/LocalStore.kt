@@ -21,13 +21,13 @@ import javax.crypto.spec.GCMParameterSpec
 @Entity(tableName = "local_documents") data class LocalDocument(@PrimaryKey val id: Int = 1, val payload: String)
 @Dao interface LocalDao {
     @Query("SELECT id FROM local_documents WHERE id = 1") fun observe(): Flow<Int?>
-    @Query("SELECT length(payload) FROM local_documents WHERE id = 1") suspend fun payloadLength(): Int?
-    @Query("SELECT substr(payload, :start, :count) FROM local_documents WHERE id = 1") suspend fun payloadChunk(start: Int, count: Int): String
+    @Query("SELECT length(payload) FROM local_documents WHERE id = :id") suspend fun payloadLength(id: Int = 1): Int?
+    @Query("SELECT substr(payload, :start, :count) FROM local_documents WHERE id = :id") suspend fun payloadChunk(start: Int, count: Int, id: Int): String
     // Keep each cursor row below CursorWindow limits, including existing oversized documents.
-    @Transaction suspend fun read(): LocalDocument? {
-        val length = payloadLength() ?: return null
-        val payload = buildString { var start = 1; while (start <= length) { append(payloadChunk(start, 131072)); start += 131072 } }
-        return LocalDocument(payload = payload)
+    @Transaction suspend fun read(id: Int = 1): LocalDocument? {
+        val length = payloadLength(id) ?: return null
+        val payload = buildString { var start = 1; while (start <= length) { append(payloadChunk(start, 131072, id)); start += 131072 } }
+        return LocalDocument(id, payload)
     }
     @Upsert suspend fun save(document: LocalDocument)
 }
@@ -40,13 +40,34 @@ class LocalStore(private val context: Context) {
     private val dao = db.local()
     private val preferences = context.preferences
     private val lock = Mutex()
-    val data = dao.observe().map { dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData() }
+    private var cached: AppData? = null
+    private var separateCards = false
+    private suspend fun current(): AppData {
+        cached?.let { return it }
+        val core = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData()
+        val cards = dao.read(2)
+        separateCards = cards != null
+        return (cards?.let { core.copy(characters = codec.decodeFromString<List<Character>>(it.payload)) } ?: core).also { cached = it }
+    }
+
+    private suspend fun persist(next: AppData) {
+        val saveCards = !separateCards || cached?.characters !== next.characters
+        db.withTransaction {
+            if (saveCards) dao.save(LocalDocument(2, codec.encodeToString(next.characters)))
+            dao.save(LocalDocument(payload = codec.encodeToString(next.copy(characters = emptyList()))))
+        }
+        separateCards = true
+        cached = next
+    }
+    val data = dao.observe().map { lock.withLock { current() } }.flowOn(kotlinx.coroutines.Dispatchers.IO)
     val settings = preferences.data.map { it[stringPreferencesKey("settings")]?.let { raw -> codec.decodeFromString<Settings>(raw) } ?: Settings() }
     suspend fun initialize() = lock.withLock {
-        if (dao.read() == null) dao.save(LocalDocument(payload = codec.encodeToString(sampleData())))
+        cached = null
+        if (dao.payloadLength() == null) persist(sampleData())
         else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
         val bundled = context.bundledRongPreset()
         updateUnlocked { it.withCurrentBundledPreset(bundled, context.bundledMeowssiahPreset()) }
+        updateUnlocked { it.withBundledChocochip(context.bundledChocochipPreset()) }
         val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
         updateUnlocked { it.withBundledMioAvatar(mioAvatar).withBundledMioCard() }
         updateUnlocked { current -> if (current.bundledCardsVersion >= BUNDLED_CARDS_VERSION) current else current.withBundledCards(context.bundledCards()) }
@@ -61,16 +82,34 @@ class LocalStore(private val context: Context) {
         }
     }
     private suspend fun updateUnlocked(block: (AppData) -> AppData) {
-        val current = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData()
-        dao.save(LocalDocument(payload = codec.encodeToString(block(current))))
+        val previous = current()
+        val next = block(previous)
+        if (next !== previous) persist(next)
     }
-    suspend fun update(block: (AppData) -> AppData) = lock.withLock { updateUnlocked(block) }
-    suspend fun exportBackup(output: java.io.OutputStream) = lock.withLock {
-        val snapshot = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: error("数据尚未准备好")
-        BackupArchive.write(output, snapshot, settings.first()) { name -> java.io.File(context.filesDir, "reading-fonts/$name") }
+    suspend fun update(block: (AppData) -> AppData) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { lock.withLock { updateUnlocked(block) } }
+    private fun AppData.readerOrigins() = stories.flatMap { story -> story.messages.map { PortableBackup.readerOrigin(it.id) } }.toSet()
+    suspend fun exportBackup(output: java.io.OutputStream, password: String? = null) = lock.withLock {
+        val snapshot = current()
+        val privateBytes = password?.let {
+            val names = preferences.data.first().asMap().keys.map { it.name }.filter { it.startsWith("secret_") }.map { it.removePrefix("secret_") }
+            PortableBackup.seal(PrivateBackup(names.associateWith { name -> secret(name) }, PortableBackup.snapshot(context, snapshot.readerOrigins())), it)
+        }
+        val config = settings.first()
+        val file = java.io.File.createTempFile("verified-backup-", ".zip", context.cacheDir)
+        try {
+            file.outputStream().use { stream ->
+                BackupArchive.write(stream, snapshot, config, privateBytes) { name -> java.io.File(context.filesDir, "reading-fonts/$name") }
+            }
+            file.inputStream().use { stream -> BackupArchive.read(stream, context.cacheDir) }.use { staged ->
+                check(staged.data == snapshot && staged.settings == config) { "角色、聊天或存档备份校验失败" }
+            }
+            output.use { target -> file.inputStream().use { it.copyTo(target) } }
+        } finally { file.delete() }
     }
-    suspend fun restoreBackup(incoming: StagedBackup) = lock.withLock {
-        val oldDocument = dao.read()
+    suspend fun restoreBackup(incoming: StagedBackup, password: String = "") = lock.withLock {
+        val portable = incoming.privateFile?.let { PortableBackup.open(it.readBytes(), password) }
+        val previousOrigins = portable?.let { PortableBackup.snapshot(context, current().readerOrigins() + it.origins.keys) }.orEmpty()
+        val oldDocument = current()
         val oldSettings = settings.first()
         val written = mutableListOf<java.io.File>()
         try {
@@ -83,12 +122,24 @@ class LocalStore(private val context: Context) {
             }
             val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
             val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledMeowssiahPreset())
+                .withBundledChocochip(context.bundledChocochipPreset())
                 .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
                 .let { data -> if (data.bundledCardsVersion >= BUNDLED_CARDS_VERSION) data else data.withBundledCards(context.bundledCards()) }
-            dao.save(LocalDocument(payload = codec.encodeToString(LongMemory.recover(migrated))))
+            persist(LongMemory.recover(migrated.withBundledMioCard()))
             config?.let { saveSettings(it) }
+            portable?.let {
+                val changes = previousOrigins.keys.associateWith { emptyMap<String,String>() } + it.origins
+                PortableBackup.restore(context, changes)
+                val encrypted = it.secrets.mapValues { (_, value) -> encryptSecret(value) }
+                preferences.edit { prefs ->
+                    prefs.asMap().keys.filter { key -> key.name.startsWith("secret_") }.forEach { key -> prefs.remove(key) }
+                    encrypted.forEach { (name, value) -> prefs[stringPreferencesKey("secret_$name")] = value }
+                }
+            }
+            cached = null
         } catch (error: Exception) {
-            oldDocument?.let { dao.save(it) }; saveSettings(oldSettings)
+            if (portable != null) PortableBackup.restore(context, portable.origins.keys.associateWith { emptyMap<String,String>() } + previousOrigins)
+            persist(oldDocument); saveSettings(oldSettings)
             written.forEach { it.delete() }
             throw error
         }
@@ -110,10 +161,13 @@ class LocalStore(private val context: Context) {
     }
     suspend fun setSecret(name: String, value: String) {
         if (value.isEmpty()) { preferences.edit { it.remove(stringPreferencesKey("secret_$name")) }; return }
+        val encrypted = encryptSecret(value)
+        preferences.edit { it[stringPreferencesKey("secret_$name")] = encrypted }
+    }
+    private fun encryptSecret(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val encrypted = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-        preferences.edit { it[stringPreferencesKey("secret_$name")] = encrypted }
+        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

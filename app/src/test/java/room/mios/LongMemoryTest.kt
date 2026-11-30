@@ -6,6 +6,63 @@ import org.junit.Assert.*
 class LongMemoryTest {
     private fun data(messages: List<Message>) = AppData(characters = listOf(Character(id = "c")), stories = listOf(Story(id = "s", characterId = "c", title = "test", messages = messages)))
     private fun message(id: Int, text: String) = Message(id = "$id", role = "user", text = text, sequence = id.toLong())
+    @Test fun deletingCardRemovesLiveAndRetainedMemoriesOnlyForItsOwner() {
+        val keep = data(listOf(message(1, "保留")))
+        val story = Story(id = "removed", characterId = "second", title = "删除")
+        val full = keep.copy(characters = keep.characters + Character(id = "second"), stories = keep.stories + story,
+            memories = listOf(Memory(storyId = story.id, content = "聊天"), Memory(storyId = "old", archiveId = "archive", content = "收藏")),
+            memoryArchives = listOf(MemoryArchive(id = "archive", characterId = "second")),
+            memoryRuns = listOf(MemoryRun(storyId = story.id, messageId = "m")))
+        assertEquals(keep, full.withoutCharacters(setOf("second")))
+    }
+    @Test fun deletingOriginKeepsFavoritesInOwnersArchiveAfterRecovery() {
+        val origin = Story(id = "source", characterId = "c", title = "第一段")
+        val next = origin.copy(id = "next", memoryArchiveId = origin.id)
+        val foreign = next.copy(id = "other", characterId = "other")
+        val msg = message(42, "留下这一句")
+        val row = Memory(storyId = origin.id, kind = "favorite", pinned = true, content = msg.text, sourceIds = listOf(msg.id), sources = listOf(LongMemory.source(msg)))
+        val restored = LongMemory.recover(AppData(stories = listOf(origin.copy(messages = listOf(msg)), next, foreign), memories = listOf(row)).withoutConversation(origin.id))
+        assertEquals(row.content, restored.characterMemories(next).single().content)
+        assertTrue(restored.characterMemories(next).single().valid)
+        assertEquals(listOf(row.id), LongMemory.recall(restored, next.id, "", emptyList(), "", 2000, 1).hits.map { it.id })
+        assertTrue(LongMemory.recall(restored, foreign.id, "", emptyList(), "", 2000).hits.isEmpty())
+        assertTrue(restored.characterMemories(foreign).isEmpty())
+        assertEquals("c", restored.archiveOwner(origin.id))
+    }
+    @Test fun mixedLegacyArchiveSplitsWithoutLosingFavoritesOrAllowingCrossCharacterRecall() {
+        val first = Story(characterId = "c1", title = "一", memoryArchiveId = "shared")
+        val second = Story(characterId = "c2", title = "二", memoryArchiveId = "shared")
+        val archive = MemoryArchive(id = "shared", name = "旧存档", storyId = first.id)
+        val secret = Memory(storyId = first.id, archiveId = archive.id, kind = "favorite", pinned = true, content = "仅甲知道")
+        val note = secret.copy(id = newId(), storyId = second.id, content = "仅乙知道")
+        val old = AppData(stories = listOf(first, second), memoryArchives = listOf(archive), memories = listOf(secret, note))
+        assertEquals(listOf(note.id), LongMemory.recall(old, second.id, "", emptyList(), "", 2000).hits.map { it.id })
+        val migrated = LongMemory.recover(old)
+        val split = migrated.stories.last()
+        assertNotEquals(archive.id, split.memoryArchiveId)
+        assertEquals(listOf(split.memoryArchiveId), migrated.characterArchives(split).map { it.id })
+        assertEquals(listOf(note.id), migrated.characterMemories(split).map { it.id })
+        assertEquals(listOf(secret.id), migrated.characterMemories(first).map { it.id })
+        assertTrue(runCatching { mergeArchives(migrated, archive.id, split.memoryArchiveId) }.isFailure)
+        assertEquals(migrated, LongMemory.recover(migrated))
+    }
+
+    @Test fun favoritesShareTheArchiveDeduplicateAndSurviveSourceInvalidation() {
+        val msg = Message(role = "assistant", text = "周三去旧书店，记得带书。")
+        val story = Story(characterId = "c", title = "会话", messages = listOf(msg), memoryArchiveId = "archive")
+        val data = AppData(stories = listOf(story))
+        val saved = LongMemory.favorite(data, story.id, msg, "旧书店")
+        val favorite = saved.archiveMemories("archive").single()
+        assertTrue(favorite.pinned)
+        assertEquals("favorite", favorite.kind)
+        assertEquals(listOf(msg.id), favorite.sourceIds)
+        assertEquals(saved, LongMemory.favorite(saved, story.id, msg, "旧书店"))
+        assertEquals(favorite.id, LongMemory.recall(saved, story.id, "无关问题", emptyList(), "", 2000).memories.single().id)
+        val stale = LongMemory.invalidate(saved, story.id, msg.id)
+        assertEquals("旧书店", stale.memories.single().content)
+        assertTrue(LongMemory.recall(stale, story.id, "旧书店", emptyList(), "", 2000).memories.isEmpty())
+    }
+
     @Test fun longUnicodeArchiveIsLosslessAndIdempotent() {
         val text = "兰花🌸与约定".repeat(1000)
         val archived = LongMemory.archive(data(listOf(message(1, text))), "s", Settings(memoryChunkChars = 800), true)

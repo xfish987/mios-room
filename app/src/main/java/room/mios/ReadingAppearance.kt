@@ -13,14 +13,26 @@ import kotlinx.serialization.Serializable
     val paddingLeft: Float = 24f, val paddingRight: Float = 24f, val paddingTop: Float = 16f, val paddingBottom: Float = 40f,
     val dialogueColor: String = "#765579", val dialogueWeight: Int = 400,
     val italicColor: String = "#856A8E", val italicWeight: Int = 400,
-    val boldColor: String = "#50335F", val boldWeight: Int = 700
+    val boldColor: String = "#50335F", val boldWeight: Int = 700, val backgroundColor: String = "#F6EFF9",
+    val showCharacterPortrait: Boolean = showPortrait
 )
 
 @Serializable data class ReadingBackground(val id: String, val name: String, val image: String)
 @Serializable data class ReadingFont(val id: String, val name: String, val fileName: String)
 
+internal fun ReadingProfile.withStardustColors() = copy(
+    backgroundId = "stardust",
+    backgroundColor = "#0B1838",
+    textColor = "#EAF1FC",
+    dialogueColor = "#C8DDF5",
+    italicColor = "#BACDF0",
+    boldColor = "#F4F7FF",
+)
+
 fun Settings.availableReadingProfiles(): List<ReadingProfile> = readingProfiles.ifEmpty {
     listOf(ReadingProfile(fontSize = fontSize, lineHeight = lineHeight))
+}.map { profile ->
+    if (profile.id == "midnight" && profile.backgroundId == "solid" && profile.backgroundColor == "#191820" && profile.textColor == "#E9E4E8" && profile.dialogueColor == "#D9C3E5" && profile.italicColor == "#B6CCC2" && profile.boldColor == "#F3DFEF") profile.withStardustColors() else profile
 }
 
 fun Settings.activeReadingProfile(): ReadingProfile = availableReadingProfiles().let { profiles ->
@@ -31,7 +43,7 @@ fun Settings.withReadingProfile(profile: ReadingProfile, activate: Boolean): Set
     require(profile.name.isNotBlank() && profile.name.length <= 30) { "方案名称需为 1–30 个字" }
     require(profile.fontSize in 14f..28f && profile.lineHeight in 1.4f..2.3f) { "字号或行距超出范围" }
     require(profile.portraitScale in .35f..1f && profile.portraitAlpha in 0f..1f && profile.portraitX in 0f..1f && profile.portraitY in 0f..1f) { "头像显示参数超出范围" }
-    require(listOf(profile.textColor, profile.dialogueColor, profile.italicColor, profile.boldColor).all { it.matches(Regex("#[0-9a-fA-F]{6}")) }) { "颜色需为 #RRGGBB" }
+    require(listOf(profile.backgroundColor, profile.textColor, profile.dialogueColor, profile.italicColor, profile.boldColor).all { it.matches(Regex("#[0-9a-fA-F]{6}")) }) { "颜色需为 #RRGGBB" }
     require(listOf(profile.fontWeight, profile.dialogueWeight, profile.italicWeight, profile.boldWeight).all { it in 100..900 }) { "字重超出范围" }
     require(profile.firstLineIndent in 0f..4f && profile.letterSpacing in -1f..6f && profile.paragraphSpacing in 0f..64f) { "文字间距超出范围" }
     require(listOf(profile.paddingLeft, profile.paddingRight, profile.paddingTop, profile.paddingBottom).all { it in 0f..80f }) { "留白超出范围" }

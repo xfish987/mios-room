@@ -1,6 +1,7 @@
 package room.mios
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -50,7 +51,11 @@ object CardSession {
 
     /** Pre-generation injections collected by the host bridge (`injectPrompts`). */
     fun parseInjected(raw: String): List<InjectedTurn> = runCatching {
-        codec.parseToJsonElement(raw).jsonObject["prompts"]?.jsonArray.orEmpty().mapNotNull { item ->
+        parseInjected(codec.parseToJsonElement(raw).jsonObject)
+    }.getOrDefault(emptyList())
+
+    fun parseInjected(payload: JsonObject): List<InjectedTurn> = runCatching {
+        payload["prompts"]?.jsonArray.orEmpty().mapNotNull { item ->
             val row = item.jsonObject
             val content = row["content"]?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
             if (content.isBlank() || row["position"]?.let { (it as? JsonPrimitive)?.contentOrNull } == "none") return@mapNotNull null
@@ -70,19 +75,24 @@ object CardSession {
      * bounded so a broken card script can never block the app's own send button.
      */
     class GenerationInjections {
-        private val pending = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.CompletableDeferred<List<InjectedTurn>>?>(null)
+        private val pending = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<List<InjectedTurn>>>()
 
-        suspend fun collect(start: (() -> Unit)?): List<InjectedTurn> {
+        suspend fun collect(start: ((String) -> Unit)?): List<InjectedTurn> {
             if (start == null) return emptyList()
+            val id = java.util.UUID.randomUUID().toString()
             val slot = kotlinx.coroutines.CompletableDeferred<List<InjectedTurn>>()
-            pending.set(slot)
-            start()
-            val result = kotlinx.coroutines.withTimeoutOrNull(INJECTION_TIMEOUT_MS) { slot.await() }.orEmpty()
-            pending.compareAndSet(slot, null)
-            return result
+            pending[id] = slot
+            return try {
+                start(id)
+                kotlinx.coroutines.withTimeoutOrNull(INJECTION_TIMEOUT_MS) { slot.await() }.orEmpty()
+            } finally {
+                pending.remove(id)
+            }
         }
 
-        fun deliver(prompts: List<InjectedTurn>) { pending.getAndSet(null)?.complete(prompts) }
+        fun deliver(id: String, prompts: List<InjectedTurn>) {
+            pending.remove(id)?.complete(prompts)
+        }
 
         private companion object { const val INJECTION_TIMEOUT_MS = 2_500L }
     }
@@ -117,9 +127,12 @@ object CardSession {
         val bridge = "window.__MIO__=" + bridgeJson.replace("<", "\\u003c") + ";\n" + shim
         val body = """
             <button id="mio-session-close" type="button" style="position:fixed;left:10px;top:10px;z-index:2147483647;min-width:48px;min-height:48px;border:0;border-radius:24px;padding:0 16px;background:rgba(40,32,48,.82);color:#fff;font:14px/48px sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)">收起卡片</button>
+            <button id="mio-workshop-save" hidden type="button" style="position:fixed;left:120px;top:10px;z-index:2147483647;min-height:48px;padding:0 16px;border-radius:24px">保存工坊草稿</button>
+            <textarea id="character_json_data" hidden></textarea>
             <iframe id="mio-card-runner" title="卡片运行时" src="$RUNNER_PATH" style="position:fixed;left:0;top:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none;z-index:-1"></iframe>
             <script>
             (function(){
+              document.getElementById('mio-workshop-save').addEventListener('click', window.__mioPreviewWorkshop);
               var closeButton = document.getElementById('mio-session-close');
               if (closeButton) closeButton.addEventListener('click', function(){ try { if (window.MioHost && typeof window.MioHost.close === 'function') window.MioHost.close(); } catch (e) {} });
               function repairViewportBoxes(){

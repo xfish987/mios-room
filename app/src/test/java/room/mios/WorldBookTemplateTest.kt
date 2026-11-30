@@ -7,6 +7,27 @@ import org.junit.Test
 class WorldBookTemplateTest {
     private fun vars(raw: String) = codec.parseToJsonElement(raw).jsonObject
 
+    @Test fun daoYuanRegionIncludesOnlyItsReferencedLocalEntries() {
+        val file = listOf(java.io.File("src/main/assets/cards/v5.5.7.json"), java.io.File("app/src/main/assets/cards/v5.5.7.json")).first { it.exists() }
+        val card = CharacterCards.read(file.readBytes())
+        val entries = WorldInfo.entries(card.book)
+        val control = entries.single { "内容控制开关-仙界" in it.str("comment") }
+        val region = entries.single { it.str("comment") == "仙界介绍" }
+        val other = entries.single { it.str("comment") == "玄天界介绍" }
+        val rendered = WorldBookTemplate.renderMany(listOf(control.str("content")), JsonObject(emptyMap()), entries).single()
+        assertTrue(rendered.contains(region.str("content")))
+        assertFalse(rendered.contains(other.str("content")))
+        assertFalse(rendered.contains("<%"))
+        val story = Story(characterId = card.id, title = "道渊")
+        val preset = Preset(entries = listOf(PromptEntry(id = "worldInfoBefore", marker = true)))
+        val subset = card.copy(book = buildJsonObject { put("entries", JsonArray(listOf(control.changed("enabled" to JsonPrimitive(true)), region, other))) })
+        fun prompt(enabled: Boolean) = PromptEngine.build(subset, Persona(), preset, story,
+            Settings(contextChars = 200000, pluginStates = mapOf("prompt-template" to enabled)), emptyList()).joinToString { it.content }
+        assertTrue(prompt(true).contains("云上媱池"))
+        assertFalse(prompt(false).contains("云上媱池"))
+
+    }
+
     @Test fun rendersConditionsExpressionsAndTrimMarkers() {
         val template = """
             前文

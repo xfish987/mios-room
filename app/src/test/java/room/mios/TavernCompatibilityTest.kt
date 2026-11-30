@@ -6,6 +6,14 @@ import org.junit.Test
 import java.io.File
 
 class TavernCompatibilityTest {
+    @Test fun portablePresetRestoresEffectiveOptionsRegexAndSource() {
+        val entry = PromptEntry(content = "正文", optionName = "语气", group = "风格", exclusive = true)
+        val preset = Preset(entries = listOf(entry), regexScripts = listOf(buildJsonObject { put("disabled", true) }),
+            source = buildJsonObject { put("temperature", 0.8) })
+        val restored = PromptEngine.importPreset(TavernPresets.portable(preset, mapOf(entry.id to false)))
+        assertEquals(preset.copy(entries = listOf(entry.copy(enabled = false))), restored)
+    }
+
     @Test fun continueConversationSelectsLastOpenedSessionWithinCharacter() {
         val a = Story(id = "a", characterId = "c", title = "one", updated = 10, lastOpened = 100)
         val b = Story(id = "b", characterId = "c", title = "two", updated = 50)
@@ -27,11 +35,11 @@ class TavernCompatibilityTest {
     private fun rong() = TavernPresets.read(asset("assets/presets/rong-rhea-v8.json").readText(), "RONG V8")
     @Test fun suppliedPresetRetainsAllPromptsRegexAndExtensionsOnExport() {
         val preset = rong()
-        assertEquals(80, preset.entries.size); assertEquals(9, preset.regexScripts.size)
+        assertEquals(77, preset.entries.size); assertEquals(9, preset.regexScripts.size)
         val novel = preset.entries.first { it.id == NOVEL_MODE_ID }
         assertEquals("小说模式", novel.optionName)
         assertFalse(novel.enabled)
-        assertTrue(novel.content.contains("你是一名小说作者"))
+        assertTrue(novel.content.contains("## 小说演绎模式"))
         val scene = preset.entries.first { it.id == SCENE_INFO_ID }
         assertEquals("时间地点", scene.optionName)
         assertTrue(scene.content.contains("<story_scene>"))
@@ -56,12 +64,12 @@ class TavernCompatibilityTest {
         assertFalse(text.contains("{{"))
     }
     @Test fun primaryStyleIsExclusiveButAdditiveStyleRemainsIndependent() {
-        val p = rong(); val main = p.entries.first { it.id == "eni-v7-main-style-20260724" }
+        val p = rong(); val main = p.entries.first { it.id == CLASSICAL_STYLE_ID }
         val add = p.entries.first { it.name.contains("自訂文風") }
         assertTrue(main.exclusive); assertFalse(add.exclusive)
         val story = PromptEngine.toggle(Story(characterId = "c", title = "t"), p, main, true)
         assertTrue(PromptEngine.enabled(main, p, story))
-        assertFalse(PromptEngine.enabled(p.entries.first { it.name.contains("網文文風") }, p, story))
+        assertFalse(PromptEngine.enabled(p.entries.first { it.id == JINJIANG_STYLE_ID }, p, story))
     }
     @Test fun characterJsonAndPngRoundTripPreserveWorldBookUnknownFieldsAndAvatar() {
         val raw = """{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"测试角色","description":"描述","personality":"性格","scenario":"背景","first_mes":"开场","mes_example":"<START>\n{{char}}: 你好","system_prompt":"系统","post_history_instructions":"后置","creator_notes":"备注","alternate_greetings":["另一个开场"],"group_only_greetings":["群组"],"extensions":{"custom":{"x":42}},"character_book":{"name":"世界","entries":[{"id":1,"keys":["书店"],"content":"书店 lore","enabled":true}]}}}"""

@@ -10,14 +10,30 @@ import org.mozilla.javascript.ContextFactory
  * The app embeds Rhino so those entries work without installing any external plugin.
  */
 object WorldBookTemplate {
-    fun renderMany(contents: List<String>, variables: JsonObject): List<String> {
+    private val localLookup = Regex("""^await\s+(?=getwi\s*\()""")
+    fun renderMany(contents: List<String>, variables: JsonObject, book: List<JsonObject> = emptyList()): List<String> {
         if (contents.none { it.contains("<%") }) return contents
-        val factory = ContextFactory()
+        val deadline = System.nanoTime() + 2_000_000_000L
+        val factory = object : ContextFactory() {
+            override fun observeInstructionCount(cx: Context, instructionCount: Int) {
+                check(System.nanoTime() < deadline) { "世界书模板执行超时" }
+            }
+        }
         val context = runCatching { factory.enterContext() }.getOrNull() ?: return contents.map(::fallback)
         return try {
             context.optimizationLevel = -1
             context.languageVersion = Context.VERSION_ES6
-            val scope = context.initStandardObjects()
+            context.instructionObserverThreshold = 10000
+            context.setClassShutter { false }
+            val scope = context.initSafeStandardObjects()
+            val entries = if (contents.any { "getwi" in it }) kotlinx.serialization.json.buildJsonObject {
+                val seen = mutableSetOf<String>()
+                for (entry in book) {
+                    val name = entry.str("comment").ifBlank { entry.str("name") }
+                    if (name.isNotBlank() && seen.add(name)) put(name, kotlinx.serialization.json.JsonPrimitive(entry.str("content")))
+                }
+            } else JsonObject(emptyMap())
+            context.evaluateString(scope, "var __book = JSON.parse(" + quote(entries.toString()) + "); function getwi(book,name){return book == null && Object.prototype.hasOwnProperty.call(__book,name) ? __book[name] : '';}", "mio-book", 1, null)
             context.evaluateString(scope, prelude(variables), "mio-worldbook-prelude", 1, null)
             contents.map { content ->
                 if (!content.contains("<%")) content else runCatching {
@@ -107,7 +123,7 @@ object WorldBookTemplate {
             var trimAfter = false
             if (code.endsWith("_") || code.endsWith("-")) { trimAfter = true; code = code.dropLast(1) }
             when {
-                code.startsWith("=") -> js.append("__out += __s((").append(code.drop(1)).append("));\n")
+                code.startsWith("=") || code.startsWith("-") -> js.append("__out += __s((").append(code.drop(1).trimStart().replaceFirst(localLookup, "")).append("));\n")
                 code.startsWith("#") -> Unit
                 else -> js.append(if (code.startsWith("_")) code.drop(1) else code).append('\n')
             }
@@ -140,3 +156,4 @@ object WorldBookTemplate {
         append('\'')
     }
 }
+

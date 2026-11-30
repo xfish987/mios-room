@@ -1,5 +1,17 @@
 package room.mios
 
+/** Display-only preset regexes for one message; chat bubbles and reader pages must both run them. */
+fun displayMessageText(message: Message, raw: String, index: Int, lastIndex: Int, preset: Preset, displayPresets: List<Preset>, character: Character, persona: Persona?): String {
+    val messageScripts = displayPresets.firstOrNull { it.id == message.displayPresetId }?.regexScripts ?: preset.regexScripts
+    val rules = if (messageScripts == preset.regexScripts) listOf(preset.regexScripts) else listOf(preset.regexScripts, messageScripts)
+    val macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我")))
+    var out = raw
+    rules.forEach { scripts ->
+        if (scripts.isNotEmpty()) out = TavernRegex.apply(out, scripts, if (message.role == "user") 1 else 2, true, lastIndex - index, edited = message.edited, macros = macros)
+    }
+    return out
+}
+
 /** One visible IM bubble. [pauseMs] is the beat before it appears; [label] is the story time shown on the bubble. */
 data class ChatBubble(val text: String, val pauseMs: Int = 0, val label: String = "")
 
@@ -185,7 +197,14 @@ object ChatBubbles {
     }
 
     /** One-line preview without protocol shells or stamp prefixes, for cards and lists. */
+    private val previewHtml = Regex("""(?i)<!doctype\s+html|<(?:html|body|head|div|span|p|section|article|script|style|h[1-6]|br)\b""")
+    private val previewFence = Regex("""(?m)^\s*```[\w+-]*[ \t]*$""")
+
     fun preview(raw: String): String = clean(joinLonelyStamps(raw))
+        .let { text ->
+            val content = previewFence.replace(text, "")
+            if (previewHtml.containsMatchIn(content)) org.jsoup.Jsoup.parse(content).body().text() else content
+        }
         .lines()
         .joinToString(" ") { line -> stampedLine.replace(legacyLine.replace(line, "$3"), "$6").trim() }
         .replace(Regex("\\s+"), " ")

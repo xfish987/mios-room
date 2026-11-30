@@ -30,6 +30,7 @@ private sealed interface ChatEntry {
     val key: String
     data class Stamp(override val key: String, val at: Long) : ChatEntry
     data class Bubble(override val key: String, val mine: Boolean, val text: String, val showName: Boolean, val label: String, val message: Message) : ChatEntry
+    data class Variants(override val key: String, val message: Message) : ChatEntry
     data class Typing(override val key: String, val beat: Int) : ChatEntry
 }
 
@@ -37,14 +38,19 @@ private sealed interface ChatEntry {
 @Composable
 internal fun ChatRoom(
     story: Story, character: Character, persona: Persona?, settings: Settings,
+    preset: Preset, displayPresets: List<Preset> = emptyList(),
     live: String, generating: Boolean, draft: String, onDraft: (String) -> Unit,
     chatMode: Boolean,
     onSend: () -> Unit, onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit,
     onMessage: (Message) -> Unit,
+    onVariant: (Message, Int) -> Unit,
 ) {
     val profile = settings.activeChatProfile()
     val messages = story.messages
     val list = rememberLazyListState()
+    /** Display-only preset regexes (hide NOVA review, footnotes) must run in chat mode too, not only on reader pages. */
+    fun displayText(message: Message, raw: String, index: Int): String =
+        displayMessageText(message, raw, index, messages.lastIndex, preset, displayPresets, character, persona)
     val keyboard = LocalSoftwareKeyboardController.current
     val model = settings.channels.firstOrNull { it.id == settings.activeChannelId }?.model.orEmpty().ifBlank { settings.model }.ifBlank { "未选择模型" }
 
@@ -60,7 +66,7 @@ internal fun ChatRoom(
     LaunchedEffect(tail?.id, tail?.text, chatMode) {
         val last = tail ?: return@LaunchedEffect
         if (last.role != "assistant" || last.id in initialIds || streamedIds[last.id] == true) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
-        val bubbles = ChatBubbles.parse(last.text, splitLongReplies = chatMode && last.role != "user", seed = last.id.hashCode(), dropNovelBlocks = chatMode)
+        val bubbles = ChatBubbles.parse(displayText(last, last.text, messages.lastIndex), splitLongReplies = (last.displayChatMode ?: chatMode) && last.role != "user", seed = last.id.hashCode(), dropNovelBlocks = last.displayChatMode ?: chatMode)
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
         while (revealed < bubbles.size) {
@@ -71,31 +77,33 @@ internal fun ChatRoom(
         streamedIds[last.id] = true
     }
 
-    val entries = remember(messages, live, generating, revealed, chatMode) {
+    val entries = remember(messages, live, generating, revealed, chatMode, character.name, persona?.name, preset.regexScripts, displayPresets) {
         buildList {
             messages.forEachIndexed { index, message ->
                 val previous = messages.getOrNull(index - 1)
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
                 val text = if (streamed) live.ifBlank { message.text } else message.text
-                val bubbles = ChatBubbles.parse(text, streamed, splitLongReplies = chatMode && message.role != "user", seed = message.id.hashCode(), dropNovelBlocks = chatMode)
+                val bubbles = ChatBubbles.parse(displayText(message, text, index), streamed, splitLongReplies = (message.displayChatMode ?: chatMode) && message.role != "user", seed = message.id.hashCode(), dropNovelBlocks = message.displayChatMode ?: chatMode)
                 val animating = !streamed && index == messages.lastIndex && message.role == "assistant" && message.id !in initialIds
                 val shown = if (animating) bubbles.take(revealed.coerceAtLeast(1)) else bubbles
                 shown.forEachIndexed { position, bubble ->
-                    add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", bubble.text, message.role != "user" && position == 0, bubble.label, message))
+                    add(ChatEntry.Bubble("bubble-${message.id}-$position", message.role == "user", displayNames(bubble.text, character, persona), message.role != "user" && position == 0, bubble.label, message))
                     val next = bubbles.getOrNull(position + 1)
                     if (animating && next != null && position == shown.lastIndex) add(ChatEntry.Typing("beat-${message.id}-$position", next.pauseMs))
                 }
+                if (!streamed && message.variants.size > 1) add(ChatEntry.Variants("variants-${message.id}", message))
                 if (streamed && (bubbles.isEmpty() || ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
             }
         }
     }
-    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(entries.lastIndex) }
+    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(if (messages.none { it.role == "user" }) 0 else entries.lastIndex + (if (character.chatBackground.isBlank()) 0 else 1)) }
 
     val icon = chatTint(profile.iconColor, Ink)
     val input = chatTint(profile.inputColor, Color.White)
     Box(Modifier.fillMaxSize().background(chatTint(profile.backgroundColor, Paper))) {
         val id = profile.backgroundId
+        if (id == "stardust") Box(Modifier.matchParentSize().background(stardustGradient))
         ChatBackdropImage(
             image = if (id == "avatar") character.avatarPng else settings.chatBackgrounds.firstOrNull { it.id == id }?.image,
             builtin = if (id in listOf("mist", "window", "shelf", "night")) readingBackgroundResource(id) else null,
@@ -107,23 +115,26 @@ internal fun ChatRoom(
                 Avatar(character, 36)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(character.name, fontFamily = RoomSerif, fontSize = 17.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (generating) "正在输入…" else if (chatMode) "聊天模式 · $model" else "小说格式 · $model", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(character.name, fontFamily = RoomSerif, fontSize = 17.sp, color = icon, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (generating) "正在输入…" else if (chatMode) "聊天模式 · $model" else "小说格式 · $model", fontSize = 11.sp, color = icon, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = icon) }
                 IconButton(onClick = onMenu) { Glyph("more", "故事菜单", tint = icon) }
             }
             HorizontalDivider(color = Mauve.copy(alpha = .15f), thickness = .7.dp)
+            val background = TavernMacros(mapOf("user" to (persona?.name ?: "我"), "char" to character.name)).expand(character.chatBackground)
             if (entries.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("还没有消息。\n先发一句，${character.name} 会用自己的口吻回你。", fontFamily = RoomSerif, fontSize = 13.sp, lineHeight = 24.sp, color = Muted.copy(alpha = .8f))
+                    Text(background.ifBlank { "还没有消息。\n先发一句，${character.name} 会用自己的口吻回你。" }, fontFamily = RoomSerif, fontSize = 13.sp, lineHeight = 24.sp, color = icon.copy(alpha = .8f))
                 }
             } else {
                 LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-bubbles"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (background.isNotBlank()) item(key = "chat-background") { Text(background, Modifier.padding(12.dp), color = icon, fontSize = 13.sp, lineHeight = 21.sp) }
                     items(entries, key = { it.key }) { entry ->
                         when (entry) {
                             is ChatEntry.Stamp -> StampRow(entry.at)
-                            is ChatEntry.Bubble -> if (entry.mine) UserBubble(profile, entry.text, entry.label) { onMessage(entry.message) } else CharacterBubble(profile, character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
+                            is ChatEntry.Bubble -> if (entry.mine) UserBubble(profile, entry.text, entry.label) { onMessage(entry.message.copy(text = entry.text)) } else CharacterBubble(profile, character, entry.text, entry.showName, entry.label) { onMessage(entry.message.copy(text = entry.text)) }
+                            is ChatEntry.Variants -> VariantSwitch(entry.message, chatTint(profile.iconColor, Muted)) { delta -> onVariant(entry.message, delta) }
                             is ChatEntry.Typing -> TypingRow()
                         }
                     }
@@ -132,11 +143,11 @@ internal fun ChatRoom(
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextField(
                     value = draft, onValueChange = onDraft,
-                    placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = Muted) }, maxLines = 4,
+                    placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = icon) }, maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (!generating && draft.isNotBlank()) { keyboard?.hide(); onSend() } }),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = Ink),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = icon),
                     shape = RoundedCornerShape(22.dp),
                     colors = TextFieldDefaults.colors(focusedContainerColor = input, unfocusedContainerColor = input, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve)
                 )
@@ -170,8 +181,8 @@ private fun CharacterBubble(profile: ChatProfile, character: Character, text: St
         Box(Modifier.padding(top = if (showName) 16.dp else 0.dp)) { Avatar(character, 30) }
         Spacer(Modifier.width(8.dp))
         Column(Modifier.widthIn(max = 290.dp)) {
-            if (showName && label.isNotBlank()) Text("${character.name} · $label", fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
-            else if (showName) Text(character.name, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+            if (showName && label.isNotBlank()) Text("${character.name} · $label", fontSize = 10.sp, color = chatTint(profile.iconColor, Muted), modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+            else if (showName) Text(character.name, fontSize = 10.sp, color = chatTint(profile.iconColor, Muted), modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
             Surface(
                 shape = RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
                 color = chatTint(profile.characterBubbleColor, Color(0xF2FFFFFF)), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCFFFFFF)),
@@ -188,7 +199,7 @@ private fun CharacterBubble(profile: ChatProfile, character: Character, text: St
 @Composable
 private fun UserBubble(profile: ChatProfile, text: String, label: String, onPress: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), horizontalArrangement = Arrangement.End) {
-        if (label.isNotBlank()) Text(label, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(end = 6.dp, top = 4.dp))
+        if (label.isNotBlank()) Text(label, fontSize = 10.sp, color = chatTint(profile.iconColor, Muted), modifier = Modifier.padding(end = 6.dp, top = 4.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp),
             color = chatTint(profile.userBubbleColor, Color(0xF0DCC6EA)), border = androidx.compose.foundation.BorderStroke(.6.dp, Color(0xCCF3E7FB)),

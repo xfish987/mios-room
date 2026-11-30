@@ -12,7 +12,20 @@ import kotlinx.serialization.Serializable
     val inputColor: String = "#FFFCFF", val iconColor: String = "#795F7E",
 )
 
-fun Settings.availableChatProfiles(): List<ChatProfile> = chatProfiles.ifEmpty { listOf(ChatProfile()) }
+internal fun ChatProfile.withStardustColors() = copy(
+    backgroundId = "stardust",
+    backgroundColor = "#0B1838",
+    userBubbleColor = "#3A60A0",
+    characterBubbleColor = "#4D4177",
+    userTextColor = "#F4F7FF",
+    characterTextColor = "#F4F7FF",
+    inputColor = "#192945",
+    iconColor = "#C8DDF5",
+)
+
+fun Settings.availableChatProfiles(): List<ChatProfile> = chatProfiles.ifEmpty { listOf(ChatProfile()) }.map { profile ->
+    if (profile.id == "midnight" && profile.backgroundId == "none" && profile.backgroundColor == "#191820" && profile.userBubbleColor == "#4C3957" && profile.characterBubbleColor == "#2E403C" && profile.userTextColor == "#F5EAF8" && profile.characterTextColor == "#E0EEE6" && profile.inputColor == "#302D38" && profile.iconColor == "#D4C6DE") profile.withStardustColors() else profile
+}
 fun Settings.activeChatProfile(): ChatProfile = availableChatProfiles().let { profiles -> profiles.find { it.id == activeChatProfileId } ?: profiles.first() }
 
 fun Settings.withChatProfile(profile: ChatProfile, activate: Boolean = true): Settings {
@@ -29,7 +42,7 @@ fun Settings.withChatProfile(profile: ChatProfile, activate: Boolean = true): Se
     return copy(chatProfiles = updated, activeChatProfileId = if (activate) saved.id else activeChatProfile().id)
 }
 
-private val builtInChatBackgrounds = setOf("none", "avatar", "mist", "window", "shelf", "night")
+private val builtInChatBackgrounds = setOf("stardust", "none", "avatar", "mist", "window", "shelf", "night")
 private val chatColor = Regex("#[a-fA-F0-9]{6}")
 
 fun Settings.activateChatProfile(id: String): Settings {

@@ -13,8 +13,8 @@ class PluginsTest {
     @Test fun registryDefaultsOverridesAndOldSettings() {
         val settings = codec.decodeFromString<Settings>("{}")
         assertTrue(settings.pluginStates.isEmpty())
-        assertEquals(listOf("tavern-helper", "mvu", "stscript", "remote-assets"), PluginManifests.builtIns.map { it.id })
-        PluginManifests.builtIns.forEach { assertTrue(PluginManifests.enabled(settings, it.id)) }
+        assertEquals(listOf("tavern-helper", "shujuku", "twintail", "prompt-template", "mvu", "stscript", "remote-assets"), PluginManifests.builtIns.map { it.id })
+        PluginManifests.builtIns.forEach { assertEquals(it.defaultEnabled, PluginManifests.enabled(settings, it.id)) }
         val off = settings.copy(pluginStates = mapOf("remote-assets" to false, "mvu" to true))
         assertFalse(PluginManifests.enabled(off, "remote-assets"))
         assertTrue(PluginManifests.enabled(off, "mvu"))
@@ -36,8 +36,8 @@ class PluginsTest {
     }
 
     @Test fun exportPreservesOtherHelperKeysAndFiltersDisabledAndNonScripts() {
-        val card = CharacterCards.read("""{"name":"test","extensions":{"other":1,"tavern_helper":{"flag":true,"scripts":[{"type":"script","content":"yes"},{"type":"script","enabled":false,"content":"no"},{"type":"folder","content":"no"}]}}}""".toByteArray())
-        assertEquals(listOf("yes"), PluginManifests.cardScripts(card, Settings()))
+        val card = CharacterCards.read("""{"name":"test","extensions":{"other":1,"tavern_helper":{"flag":true,"scripts":[{"type":"script","content":"yes"},{"type":"script","enabled":false,"content":"no"},{"type":"folder","scripts":[{"type":"script","content":"nested"}]},{"type":"folder","enabled":false,"children":[{"type":"script","content":"off"}]}]}}}""".toByteArray())
+        assertEquals(listOf("yes", "nested"), PluginManifests.cardScripts(card, Settings()))
         val extensions = codec.parseToJsonElement(CharacterCards.json(card)).jsonObject["data"]!!.jsonObject["extensions"]!!.jsonObject
         assertTrue(extensions["tavern_helper"]!!.jsonObject.bool("flag"))
         assertEquals(1, extensions.num("other"))
@@ -86,7 +86,10 @@ class PluginsTest {
         val message = Message(role = "assistant", text = "<update>[{\"op\":\"add\",\"path\":\"/x\",\"value\":1}]</update>")
         val story = Story(characterId = "c", title = "t", messages = listOf(message))
         val json = codec.parseToJsonElement(TavernBridge.json(story, message, Character(), null, Settings(pluginStates = mapOf("mvu" to false)))).jsonObject
-        assertEquals(4, json["plugins"]!!.jsonObject.size)
+        assertEquals(PluginManifests.builtIns.size, json["plugins"]!!.jsonObject.size)
+        assertFalse(json["plugins"]!!.jsonObject.bool("shujuku"))
+        assertTrue(PluginManifests.enabled(Settings(), "shujuku", story.copy(memoryEnabled = true)))
+        assertFalse(PluginManifests.enabled(Settings(memoryEnabled = true), "shujuku", story.copy(memoryEnabled = false)))
         assertFalse(json["plugins"]!!.jsonObject.bool("mvu"))
         assertTrue(json["variables"]!!.jsonObject.isEmpty())
         assertTrue(json["messages"]!!.jsonArray[0].jsonObject["data"]!!.jsonObject["stat_data"]!!.jsonObject.isEmpty())

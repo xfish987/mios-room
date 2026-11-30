@@ -73,7 +73,7 @@ class CharacterRegexTest {
     }
 
     @Test fun bundledMioStatusTagRendersCollapsiblePanel() {
-        val mio = sampleData().characters.first { it.id == "mio" }
+        val mio = legacyMio()
         assertTrue(mio.regexScripts.size >= 3)
         assertTrue(mio.outputFormat.contains("<status time="))
         val reply = "雨还在下，她把清单推过来。\n<status time=\"秋日傍晚 18:20\" place=\"拾页书店 · 窗边\" event=\"你带着坏伞进门，问起二楼的清单\" affection=\"12\" />"
@@ -102,7 +102,7 @@ class CharacterRegexTest {
     }
 
     @Test fun statusFenceAndBlockFormsAreAlsoRendered() {
-        val mio = sampleData().characters.first { it.id == "mio" }
+        val mio = legacyMio()
         val fenced = "正文\n```xml\n<status time=\"深夜\" place=\"柜台旁\" event=\"关灯\" affection=\"20\" />\n```"
         val dashed = display(fenced, mio.regexScripts)
         assertTrue(dashed.contains("class=\"mio-status\"")); assertFalse(dashed.contains("```"))

@@ -18,13 +18,22 @@ class BundledMioCardTest {
         val data = AppData(characters = listOf(legacy)).withBundledMioCard()
         val mio = data.characters.single()
         assertEquals(bundled.greeting, mio.greeting)
-        assertTrue(mio.greeting.contains("拾页"))
+        assertTrue(mio.greeting.contains("钥匙"))
         assertEquals(bundled.outputFormat, mio.outputFormat)
-        assertTrue(mio.outputFormat.contains("<status time="))
-        assertEquals(3, mio.regexScripts.size)
-        assertEquals(listOf("独立书店", "温柔", "日常", "治愈", "女性角色"), mio.tags)
-        assertEquals("1.0", mio.characterVersion)
-        assertEquals(2, data.bundledMioCardVersion)
+        assertTrue(mio.chatCharacter)
+        assertTrue(mio.regexScripts.isEmpty())
+        assertEquals(emptyList<String>(), mio.tags)
+        assertEquals("2.1", mio.characterVersion)
+        assertEquals(5, data.bundledMioCardVersion)
+    }
+
+    @Test fun upgradeFrom059PreservesPersonalDataAndCustomFields() {
+        val old = mioV4().copy(greeting = "自己写的开场", avatarPng = "custom")
+        val story = Story(characterId = old.id, title = "我的会话", draft = "草稿", messages = listOf(Message(role = "assistant", text = mioV4().greeting)))
+        val data = AppData(characters = listOf(old), stories = listOf(story), bundledMioCardVersion = 4,
+            memories = listOf(Memory(storyId = story.id, content = "记住这件事")))
+        val expected = bundled.copy(greeting = old.greeting, avatarPng = old.avatarPng)
+        assertEquals(data.copy(characters = listOf(expected), bundledMioCardVersion = 5), data.withBundledMioCard())
     }
 
     @Test fun editedCardKeepsUserTextButGainsNewMechanisms() {
@@ -33,7 +42,7 @@ class BundledMioCardTest {
         assertEquals("用户改写过的开场白", mio.greeting)
         assertEquals(legacy.description, mio.description)
         assertEquals(bundled.outputFormat, mio.outputFormat)
-        assertEquals(3, mio.regexScripts.size)
+        assertTrue(mio.regexScripts.isEmpty())
     }
 
     @Test fun otherCharactersAndStoriesAreUntouched() {

@@ -46,6 +46,11 @@ object ReaderDocument {
         val localStyles = """https://cdnjs.cloudflare.com/ajax/libs/font-awesome/[\d.]+/css/all\.min\.css""".toRegex()
         val source = localStyles.replace(text, "https://mio.local/assets/fontawesome/css/all.min.css")
         val document = Jsoup.parse(renderer.render(parser.parse(source)))
+        for (heading in document.select("h2")) {
+            val prefix = heading.childNodes().firstOrNull() as? TextNode ?: continue
+            if (prefix.wholeText.trim() == "#" && heading.childNodeSize() == 2 &&
+                heading.childNode(1).nodeName() == "em") prefix.remove()
+        }
         val cardHeadScripts = document.head().select("script").toList()
         cardHeadScripts.forEach { it.remove() }
         document.outputSettings().prettyPrint(false)
@@ -141,9 +146,11 @@ object ReaderDocument {
         cardHeadScripts.forEach { document.head().appendChild(it) }
         // Keep reading typography after all model styles, including those merged into the body.
         if (!embeddedUi) document.body().appendElement("style").attr("id", "room-reading-guard").appendText(baseTypography(profile, family))
-        if (embeddedUi) {
-            if (source.contains("start-screen")) document.body().addClass("mio-fullscreen-panel")
-            document.body().appendElement("style").attr("id", "mio-panel-viewport").appendText("html,body{min-height:100vh;}body.mio-fullscreen-panel{height:auto !important;min-height:100vh !important;overflow:auto !important;}#start-screen.screen{position:relative !important;top:auto !important;left:auto !important;transform:none !important;margin:16px auto !important;}")
+        if (embeddedUi && document.body().children().any { it.normalName() == "p" && it.text().isNotBlank() }) {
+            document.body().appendElement("style").append("""
+                html body { font-family:$family !important; }
+                body > p { font-family:$family !important; color:${profile.textColor} !important; }
+            """.trimIndent())
         }
         if (bodyHtml.isNotBlank()) document.body().append(bodyHtml)
         return "<!doctype html>\n" + document.outerHtml()

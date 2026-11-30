@@ -296,6 +296,24 @@
       "exclusive": true
     },
     {
+      "id": "mio-focus-male",
+      "name": "男角色强化",
+      "content": "# 男角色强化\n\n## 视角与措辞\n她先注意到他哪一个动作？让目光跟着那个动作走。把「英俊」换成他俯身替她拾东西时松开的领口，把「紧张」换成他开口前压低又停住的尾音。参考晋江的关系推进、日乙的近景与 DLsite 的声音距离；成年角色的亲密段落可参考 PO18 的身体词汇。从她能看见或触及的男性肌肉、皮肤与性器官中选择此刻有意义的细节，用她会使用的称谓写出感受。",
+      "enabled": false,
+      "optionName": "男角色强化",
+      "group": "文风管理",
+      "exclusive": false
+    },
+    {
+      "id": "mio-focus-female",
+      "name": "女角色强化",
+      "content": "# 女角色强化\n\n## 视角与措辞\n他先被她的什么吸引，又因她的哪个举动改变了印象？把「漂亮」换成她挽起袖子后腕间那圈浅浅的表痕，把「娇羞」换成她迎上目光时停了半拍的笑。参考日轻的日常细节、晋江的关系变化与 galgame 的场景构图。成年角色的亲密段落，把视线落在他能看见或触及的女性肌肤、身体轮廓与性器官上；随熟悉程度调整称谓，让她的动作和回应决定目光停在哪里。",
+      "enabled": false,
+      "optionName": "女角色强化",
+      "group": "文风管理",
+      "exclusive": false
+    },
+    {
       "id": "meow-history-review",
       "name": "🧪历史回顾",
       "content": "这个非常非常非常重要！\n在继续游戏或者分析发展的一切的一切之前，要麻烦小猫先从历史记录还有世界设定里回忆和本段剧情可能相关的内容。\n要把世界设定和历史记录的剧情总结按顺序从头到尾读一遍，进行非常详细的分析（加小鱼干！）然后列出有关的剧情和设定（提取出原文！尤其是剧情！），然后融入下一段剧情，这样才能确保不出戏",
@@ -346,6 +364,23 @@
     }
   ],
   "regexScripts": [
+    {
+      "id": "meow-game-preface",
+      "scriptName": "小猫之神 · 隐藏正文前的猫神分析",
+      "disabled": false,
+      "runOnEdit": true,
+      "findRegex": "/^\\s*\\|小猫之神\\|[\\s\\S]*?\\r?\\n[ \\t]*(?=<game>)/i",
+      "trimStrings": [],
+      "replaceString": "",
+      "placement": [
+        2
+      ],
+      "substituteRegex": 0,
+      "minDepth": null,
+      "maxDepth": null,
+      "markdownOnly": true,
+      "promptOnly": true
+    },
     {
       "id": "meow-thought-outbound",
       "scriptName": "小猫之神 · 发送前隐藏思考标签",

@@ -9,11 +9,11 @@ class BundledCardsTest {
 
     @Test fun seedingAddsMaleOrientedTagOnceAndKeepsOrder() {
         val empty = AppData()
-        val seeded = empty.withBundledCards(listOf(card("a", "甲"), card("b", "乙")))
+        val seeded = empty.withBundledCards(listOf(card("a", "甲").copy(tags = listOf("男性向")), card("b", "乙").copy(tags = listOf("女性向"))))
         assertEquals(2, seeded.characters.size)
         assertEquals(listOf("甲", "乙"), seeded.characters.map { it.name })
-        assertTrue(seeded.characters.all { MALE_ORIENTED_TAG in it.tags })
-        assertEquals(MALE_ORIENTED_TAG, seeded.characterTags.single())
+        assertEquals(listOf(listOf("男性向"), listOf("女性向")), seeded.characters.map { it.tags })
+        assertEquals(setOf("男性向", "女性向"), seeded.characterTags.toSet())
         assertEquals(listOf("a", "b"), seeded.characterOrder)
         assertEquals(BUNDLED_CARDS_VERSION, seeded.bundledCardsVersion)
         assertEquals(seeded, seeded.withBundledCards(listOf(card("c", "丙"))))
@@ -21,7 +21,7 @@ class BundledCardsTest {
 
     @Test fun existingCardsAreNotDuplicated() {
         val existing = AppData(characters = listOf(card("custom", "甲")), characterTags = listOf("自定义"))
-        val seeded = existing.withBundledCards(listOf(card("a", "甲"), card("b", "乙")))
+        val seeded = existing.withBundledCards(listOf(card("a", "甲").copy(tags = listOf("男性向")), card("b", "乙").copy(tags = listOf("女性向"))))
         assertEquals(listOf("custom", "b"), seeded.characters.map { it.id })
         assertTrue(MALE_ORIENTED_TAG in seeded.characterTags)
         assertTrue("自定义" in seeded.characterTags)

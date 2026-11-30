@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import androidx.test.platform.app.InstrumentationRegistry
@@ -140,6 +141,14 @@ class BookReaderTest {
         ui.onNodeWithTag("book-body-stream").performTouchInput { swipeUp() }
         ui.waitUntil(5_000) { evaluate("window.scrollY").toDouble().toInt() > before + 50 }
         ui.onNodeWithContentDescription("停止生成").assertIsDisplayed()
+        ui.runOnIdle {
+            val final = story.value.messages.single().copy(text = live.value + "\n\n本页已完成", status = "complete")
+            story.value = story.value.copy(messages = listOf(final))
+            generating.value = false
+        }
+        awaitText("本页已完成")
+        ui.waitUntil(5_000) { evaluate("window.scrollY").toDouble().toInt() > before }
+        assertEquals("true", evaluate("window.readerSentinel===42 && window.firstParagraph===document.querySelector('p')"))
         snapshot("book-stream-reading")
     }
 
@@ -278,6 +287,22 @@ class BookReaderTest {
         assertTrue(evaluate("document.body.innerText.includes('已初始化')") == "true")
         assertTrue(evaluate("document.querySelector('pre code')===null") == "true")
         snapshot("book-stream-widget")
+    }
+
+    @Test fun moonCheeseReviewStaysHiddenWhileStreamingAndAfterCompletion() {
+        val preset = InstrumentationRegistry.getInstrumentation().targetContext.bundledChocochipPreset()
+        val review = "## Approved\n\n### Pre-analysis\n- Thinking Intensity: Low."
+        var source by mutableStateOf(review)
+        ui.setContent {
+            val message = Message(role = "assistant", text = source, displayPresetId = preset.id)
+            val display = displayMessageText(message, source, 0, 0, preset, listOf(preset), character, persona)
+            ReaderWebContent(display.ifBlank { "等待正文" }, ReadingProfile(), emptyList(), Modifier.fillMaxSize(), live = source == review)
+        }
+        awaitText("等待正文")
+        ui.runOnIdle { source = "$review\n\n### Main Response\n\n正文\n\n## # *啪——啪——啪——*" }
+        awaitText("啪——啪——啪——")
+        assertEquals("false", evaluate("document.body.innerText.includes('Pre-analysis')"))
+        assertEquals("true", evaluate("document.querySelector('h2').textContent==='啪——啪——啪——'"))
     }
 
     @Test fun realPresetActionCardKeepsReadingTypography() {

@@ -10,6 +10,24 @@ class PresetSelectionTest {
     private val data = AppData(presets = listOf(custom, Preset(id = BUNDLED_RONG_ID), Preset(id = BUNDLED_MEOWSSIAH_ID)))
     private fun story(presetId: String, mode: String = "chat") = Story(characterId = "c", title = "测试", presetId = presetId, mode = mode)
 
+    @Test fun switchBackAndOpenAnotherCardAfterReload() {
+        val reply = Message(role = "assistant", text = "latest revision")
+        val first = story(custom.id).copy(messages = listOf(reply))
+        val settings = data.copy(lastPresetId = BUNDLED_RONG_ID, rememberedOptions = mapOf(
+            custom.id to mapOf("choice" to true), BUNDLED_RONG_ID to mapOf("other" to false)
+        ))
+        val away = settings.applyRememberedPreset(first)
+        val restored = Json.decodeFromString<AppData>(Json.encodeToString(settings.copy(lastPresetId = custom.id)))
+        val back = restored.applyRememberedPreset(away)
+        assertEquals(reply.text, back.messages.single().text)
+        assertEquals(custom.id, away.messages.single().displayPresetId)
+        assertEquals(away.messages, back.messages)
+        val another = restored.applyRememberedPreset(story(BUNDLED_RONG_ID).copy(characterId = "another"))
+        assertEquals(custom.id, another.presetId)
+        assertEquals(true, another.options[custom.id]?.get("choice"))
+        assertEquals(false, another.options[BUNDLED_RONG_ID]?.get("other"))
+    }
+
     @Test fun validDefaultAppliesToBothModes() {
         val configured = data.copy(defaultPresetId = custom.id)
         assertEquals(custom.id, configured.newStoryPresetId("chat"))

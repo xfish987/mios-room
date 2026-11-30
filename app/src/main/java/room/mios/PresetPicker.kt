@@ -15,12 +15,12 @@ fun PresetPickerScreen(story: Story, data: AppData, vm: MioViewModel, onBack: ()
     var editing by remember { mutableStateOf<Preset?>(null) }
     BackHandler(enabled = editing == null, onBack = onBack)
     fun select(preset: Preset) {
-        vm.updateStory(story.id, onUpdated = {
+        vm.selectPreset(story.id, preset.id) {
             vm.notice.value = "已切换预设：${preset.name}"
             onBack()
-        }) { it.copy(presetId = preset.id).withPresetMode() }
+        }
     }
-    Page("切换预设", "只更改当前会话的提示词预设", onBack) {
+    Page("切换预设", "切换角色后继续使用上次选择的预设", onBack) {
         item { Note("聊天与阅读均可使用任意预设。小猫之神会按当前会话模式调整聊天格式；编辑预设会影响所有使用它的会话。") }
         items(data.presets, key = { it.id }) { preset ->
             val active = story.presetId == preset.id
@@ -29,9 +29,11 @@ fun PresetPickerScreen(story: Story, data: AppData, vm: MioViewModel, onBack: ()
                     RadioButton(selected = active, onClick = { select(preset) }, modifier = Modifier.size(48.dp))
                     Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                         Text(preset.name, color = Ink)
-                        Text(if (active) "使用中" else "${preset.entries.size} 个条目", color = if (active) Mauve else Muted, style = MaterialTheme.typography.bodySmall)
+                        val tokens = "%,d".format(PromptEngine.presetTokens(preset, story))
+                        Text(if (active) "使用中 · 约 $tokens tokens" else "${preset.entries.size} 个条目 · 约 $tokens tokens", color = if (active) Mauve else Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                PresetActions(preset, data.rememberedOptions[preset.id].orEmpty() + story.options[preset.id].orEmpty(), vm, data.defaultPresetId == preset.id)
                 IconButton(onClick = { editing = preset }, modifier = Modifier.size(48.dp)) { Glyph("edit", "编辑预设：${preset.name}") }
             }
         }

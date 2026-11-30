@@ -66,7 +66,7 @@ import java.util.Locale
             }
         }
     }
-    deleting?.let { story -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除这段会话？") }, text = { Text("「${story.title}」中的聊天、草稿及关联记忆将被删除，角色卡和其他会话会保留。") }, confirmButton = { TextButton(onClick = {
+    deleting?.let { story -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除这段会话？") }, text = { Text("「${story.title}」中的聊天和草稿将删除。收藏和记忆保存在角色存档中，同一角色选用该存档后仍可回忆。") }, confirmButton = { TextButton(onClick = {
         val next = rows.firstOrNull { it.id != story.id }
         vm.deleteStory(story.id) { deleting = null; if (story.id == current.id) { if (next != null) onOpen(next.id) else onEmpty() } }
     }) { Text("删除") } }, dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }) }

@@ -20,6 +20,28 @@ class BackupArchiveTest {
             assertEquals(listOf("source.font"), dir.listFiles()!!.map { it.name })
         } finally { dir.listFiles()?.forEach { it.delete() }; dir.delete() }
     }
+    @Test fun zipBeyondFormerUnpackedLimitPreservesMessagesAndArchive() {
+        val dir = Files.createTempDirectory("mio-large-backup").toFile()
+        try {
+            val archive = File(dir, "large.zip")
+            val data = sampleData()
+            ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+                fun entry(name: String, value: String) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(value.toByteArray())
+                    zip.closeEntry()
+                }
+                entry("format.txt", "mios-room-backup:3")
+                entry("settings.json", "{}")
+                zip.putNextEntry(ZipEntry("data.json"))
+                val whitespace = ByteArray(1024 * 1024) { 32 }
+                repeat(161) { zip.write(whitespace) }
+                zip.write(codec.encodeToString(AppData.serializer(), data).toByteArray())
+                zip.closeEntry()
+            }
+            archive.inputStream().use { BackupArchive.read(it, dir) }.use { assertEquals(data, it.data) }
+        } finally { dir.deleteRecursively() }
+    }
     @Test fun zipTraversalRejectedAndStagingCleaned() {
         val dir = Files.createTempDirectory("mio-backup-test").toFile()
         try {

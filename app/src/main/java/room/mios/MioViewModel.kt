@@ -22,14 +22,15 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     val summaryKeySaved = MutableStateFlow(false)
     private val memoryRunner = LongMemoryRunner({ store.data.first() }, { change -> store.update(change) }, { store.settings.first() }, { name -> store.secret(name) }, { runningStory.value != null })
     val keyStatus = MutableStateFlow(false to false)
-    private var stopped = false
+    private val replyCommit = ReplyCommit()
+    private val stopped get() = replyCommit.stopped
     /**
      * The mounted story-level card runtime can add system turns to the next request. The reader
      * registers this while a story is open; every send path (input, card button, slash command,
      * regenerate) goes through it so an injection is never dropped.
      */
     @Volatile var promptInjector: (suspend () -> List<InjectedTurn>)? = null
-    init { action { store.initialize(); val config = store.settings.first(); keyStatus.value = (store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()); summaryKeySaved.value = store.secret("summary").isNotBlank(); ready.value = true } }
+    init { action { withContext(Dispatchers.IO) { store.initialize() }; val config = store.settings.first(); keyStatus.value = (store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()); summaryKeySaved.value = store.secret("summary").isNotBlank(); ready.value = true } }
     fun action(block: suspend () -> Unit) { viewModelScope.launch { try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { notice.value = e.message ?: "操作失败，请重试" } } }
     val modelsBusy = MutableStateFlow(false)
     val modelChoices = MutableStateFlow<List<String>>(emptyList())
@@ -57,11 +58,31 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         modelsBusy.value = true
         action { try { val rows = client.models(channel.baseUrl, key.ifBlank { store.secret("channel_${channel.id}") }); done(rows) } finally { modelsBusy.value = false } }
     }
-    fun importCharacter(bytes: ByteArray) = action { val c = withContext(Dispatchers.Default) { CharacterCards.read(bytes) }; store.update { it.copy(characters = it.characters + c) }; notice.value = "已导入角色卡：${c.name}" }
+    fun importCharacter(bytes: ByteArray) = action { val c = withContext(Dispatchers.Default) { CharacterCards.read(bytes).copy(originalCardBase64 = java.util.Base64.getEncoder().encodeToString(bytes)) }; store.update { it.copy(characters = it.characters + c) }; notice.value = "已导入角色卡：${c.name}" }
     fun clearNotice() { notice.value = "" }
     fun updateData(transform: (AppData) -> AppData) = action { store.update(transform) }
+    fun copyGlobalBook(book: kotlinx.serialization.json.JsonObject) = action {
+        val copy = GlobalWorldBook(book = book, active = false)
+        store.update { it.copy(globalWorldBooks = it.globalWorldBooks + copy) }
+        notice.value = "已另存到全局世界书，可在设置中启用"
+    }
     fun saveCharacter(value: Character) = action { require(value.name.isNotBlank()); store.update { it.copy(characters = if (it.characters.any { c -> c.id == value.id }) it.characters.map { c -> if (c.id == value.id) value else c } else it.characters + value) } }
-    fun deleteCharacters(ids: Set<String>) = action { require(data.value.stories.none { it.characterId in ids }) { "请先处理这些角色关联的故事后再删除角色" }; store.update { it.copy(characters = it.characters.filterNot { c -> c.id in ids }, characterOrder = it.characterOrder.filterNot { it in ids }) } }
+    fun saveWorkshop(storyId: String, original: Character, draft: WorkshopDraft) = action {
+        store.update { data ->
+            require(data.stories.any { it.id == storyId && it.characterId == original.id }) { "角色已切换，请重新打开工坊" }
+            val current = data.characters.single { it.id == original.id }
+            require(current == original) { "角色已变更，请重新读取后保存" }
+            val updated = draft.applyTo(current)
+            data.copy(characters = data.characters.map { if (it.id == current.id) updated else it })
+        }
+        notice.value = "工坊修改已写入角色卡"
+    }
+    fun deleteCharacters(ids: Set<String>) = action {
+        val affected = data.value.stories.filter { it.characterId in ids }.map { it.id }
+        if (runningStory.value in affected) stop()
+        if (memoryJobStory.value in affected) memoryRunner.pause()
+        store.update { it.withoutCharacters(ids) }
+    }
     fun savePersona(value: Persona) = action { require(value.name.isNotBlank()); store.update { it.copy(personas = it.personas.filterNot { p -> p.id == value.id } + value) } }
     fun savePreset(value: Preset) = action { require(value.name.isNotBlank()); store.update { it.copy(presets = it.presets.filterNot { p -> p.id == value.id } + value) }; notice.value = "预设已保存" }
     fun importPreset(raw: String) = action {
@@ -69,9 +90,21 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         store.update { it.copy(presets = it.presets + preset) }
         notice.value = "已导入 ${preset.entries.size} 个提示词、${preset.regexScripts.size} 条正则。正文 HTML 本地渲染，脚本可运行；无宿主 API、联网或文件访问。"
     }
+    fun hideRecent(story: Story) = action {
+        store.update { data ->
+            val now = System.currentTimeMillis()
+            data.copy(characters = data.characters.map { character ->
+                when {
+                    character.id != story.characterId -> character
+                    story.mode == "chat" -> character.copy(hiddenRecentChatAt = now)
+                    else -> character.copy(hiddenRecentBookAt = now)
+                }
+            })
+        }
+    }
     fun openStory(id: String, open: (String) -> Unit) = action {
-        store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) it.copy(lastOpened = System.currentTimeMillis()) else it }) }
         open(id)
+        store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) it.copy(lastOpened = System.currentTimeMillis()) else it }) }
     }
     fun newStory(character: Character, template: Story? = null, mode: String = "book", open: (String) -> Unit) = action {
         val isChat = mode == "chat"
@@ -82,18 +115,43 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         val presetId = data.value.newStoryPresetId(mode, template)
         val options = template?.options ?: emptyMap()
         val story = Story(characterId = character.id, title = "$baseTitle · $count", personaId = template?.personaId ?: data.value.activePersonaId.takeIf { id -> data.value.personas.any { it.id == id } } ?: data.value.personas.first().id, presetId = presetId, options = options, bookPresetId = if (isChat) bookPresetId else "", memoryEnabled = template?.memoryEnabled, messages = if (isChat || character.greeting.isBlank()) emptyList() else listOf(Message(role = "assistant", text = character.greeting, sequence = 1, speakerName = character.name)), lastOpened = System.currentTimeMillis(), mode = mode, created = System.currentTimeMillis()).withPresetMode()
-        store.update { it.copy(stories = it.stories + story) }; open(story.id)
+        store.update { it.copy(stories = it.stories + it.applyRememberedPreset(story)) }; open(story.id)
     }
     /** Preserve explicit choices; repair legacy/missing chat presets and synchronize Meowssiah format. */
     fun syncStoryMode(id: String) = action {
         store.update { data ->
             val story = data.stories.firstOrNull { it.id == id } ?: return@update data
-            val next = data.syncedStoryMode(story)
+            val next = data.applyRememberedPreset(data.syncedStoryMode(story))
             if (next == story) data else data.copy(stories = data.stories.map { if (it.id == id) next else it })
         }
     }
+    fun selectPreset(id: String, presetId: String, done: () -> Unit = {}) = action {
+        store.update { data ->
+            val story = data.stories.first { it.id == id }
+            val remembered = story.options + data.rememberedOptions
+            val next = data.copy(lastPresetId = presetId, rememberedOptions = remembered)
+            next.copy(stories = data.stories.map { if (it.id == id) next.applyRememberedPreset(it) else it })
+        }
+        done()
+    }
+
+    fun toggleOption(id: String, preset: Preset, entry: PromptEntry, enabled: Boolean) = action {
+        store.update { data ->
+            val story = data.stories.first { it.id == id }
+            val base = data.applyRememberedPreset(story, preset.id)
+            val next = PromptEngine.toggle(base, preset, entry, enabled)
+            val choices = next.options[preset.id].orEmpty().toMutableMap()
+            if (story.mode != "chat") {
+                choices.remove(MEOWSSIAH_CHAT_ID)
+                data.rememberedOptions[preset.id]?.get(MEOWSSIAH_CHAT_ID)?.let { choices[MEOWSSIAH_CHAT_ID] = it }
+            }
+            data.copy(lastPresetId = preset.id, rememberedOptions = data.rememberedOptions + (preset.id to choices),
+                stories = data.stories.map { if (it.id == id) next else it })
+        }
+    }
+
     fun updateStory(id: String, onUpdated: () -> Unit = {}, block: (Story) -> Story) = action { store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) block(it) else it }) }; onUpdated() }
-    fun deleteStory(id: String, done: () -> Unit = {}) = action { require(runningStory.value != id) { "请先停止生成" }; store.update { it.copy(stories = it.stories.filterNot { s -> s.id == id }, memories = it.memories.filterNot { m -> m.storyId == id }, memorySegments = it.memorySegments.filterNot { m -> m.storyId == id }, memoryRuns = it.memoryRuns.filterNot { m -> m.storyId == id }) }; done() }
+    fun deleteStory(id: String, done: () -> Unit = {}) = action { require(runningStory.value != id) { "请先停止生成" }; store.update { it.withoutConversation(id) }; done() }
     fun saveSettings(value: Settings, chatKey: String?, embeddingKey: String?) = action {
         require(value.baseUrl.startsWith("https://") && value.embeddingUrl.startsWith("https://")) { "API 地址必须使用 HTTPS" }
         require(value.embeddingModel.isNotBlank()) { "请填写向量模型名称" }
@@ -105,11 +163,15 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         keyStatus.value = store.secret("channel_${settings.value.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()
         notice.value = "设置已保存到本机"
     }
-    fun stop() { stopped = true; client.stop(); memoryRunner.cancelQuery() }
+    fun stop() { if (!replyCommit.stop()) return; client.stop(); memoryRunner.cancelQuery() }
     fun saveHomeHero(hero: HomeHeroPreferences) = action {
         require(hero.title.isNotBlank() && hero.title.length <= 120 && hero.subtitle.length <= 120)
         store.updateSettings { it.copy(homeHero = hero) }
         notice.value = "首页横幅已保存"
+    }
+    fun saveHomeAppearance(value: HomeAppearance) = action {
+        store.updateSettings { it.copy(homeAppearance = value) }
+        notice.value = "首页外观已保存"
     }
     fun saveChatProfile(profile: ChatProfile, activate: Boolean = true) = action {
         store.updateSettings { it.withChatProfile(profile, activate) }
@@ -124,7 +186,23 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         store.updateSettings { it.withReadingProfile(profile, activate) }
         notice.value = if (activate) "阅读方案已保存并启用" else "阅读方案已保存"
     }
+    suspend fun suggestMemoryFact(story: Story, category: String, subject: String): String {
+        require(story.memoryEnabled ?: settings.value.memoryEnabled) { "请先开启表格记忆" }
+        val config = settings.value
+        val route = config.summaryRoute()
+        val target = config.copy(baseUrl = route.baseUrl, model = route.model)
+        val key = store.secret(route.keyName)
+        require(key.isNotBlank() && target.model.isNotBlank()) { "请先在记忆模型设置中配置总结模型" }
+        val recent = story.messages.filter { it.status == "complete" && it.text.isNotBlank() }.takeLast(8)
+        require(recent.isNotEmpty()) { "当前会话还没有可整理的消息" }
+        val excerpt = recent.joinToString("\n") { "${it.role}：${it.text.takeLast(1500)}" }.takeLast(config.contextChars.coerceIn(512, 10000))
+        var draft = ""
+        AiClient().chat(target, key, listOf(ChatTurn("system", "从给定聊天原文摘录有依据的事实，填写指定条目。只返回简短中文内容，不超过300字。信息不足时明确说明。"), ChatTurn("user", "表：$category，条目：$subject\n原文：\n$excerpt"))) { draft = it }
+        return draft.trim().take(1200).ifEmpty { error("模型未返回内容") }
+    }
+
     fun savePluginState(id: String, enabled: Boolean) = action {
+        if (id == "shujuku") { store.updateSettings { it.copy(memoryEnabled = enabled) }; return@action }
         require(PluginManifests.builtIns.any { it.id == id }) { "未知插件" }
         store.updateSettings { it.copy(pluginStates = it.pluginStates + (id to enabled)) }
     }
@@ -138,12 +216,13 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun send(id: String, text: String, regenerate: Boolean = false) {
         if (runningStory.value != null) return
-        runningStory.value = id; liveText.value = ""; stopped = false
+        runningStory.value = id; liveText.value = ""; replyCommit.reset()
         action {
             var outputId: String? = null
             var output = ""
             var runId: String? = null
             var completed = false
+            var variantPool = emptyList<String>()
             val started = System.nanoTime()
             suspend fun runUpdate(change: (MemoryRun) -> MemoryRun) { store.update { d -> d.copy(memoryRuns = d.memoryRuns.map { if (it.id == runId) change(it) else it }) } }
             try {
@@ -155,7 +234,10 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                 if (regenerate) {
                     require(story.messages.any { it.role == "user" }) { "请先发送一条消息" }
                     val lastUserIndex = story.messages.indexOfLast { it.role == "user" }
-                    val removed = story.messages.drop(lastUserIndex + 1).map { it.id }.toSet()
+                    val dropped = story.messages.drop(lastUserIndex + 1)
+                    variantPool = dropped.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
+                        ?.let { reply -> reply.variants.ifEmpty { listOf(reply.text) } }.orEmpty()
+                    val removed = dropped.map { it.id }.toSet()
                     story = story.copy(messages = story.messages.take(lastUserIndex + 1))
                     store.update { data -> removed.fold(data) { current, messageId -> LongMemory.invalidate(current, id, messageId) } }
                 } else {
@@ -165,7 +247,7 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                 // Publish the user's page before retrieval or generation begins.
                 story = story.copy(updated = System.currentTimeMillis())
                 val submitted = story
-                store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) submitted else it }) }
+                store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) it.copy(messages = submitted.messages, draft = submitted.draft, updated = submitted.updated) else it }) }
                 val character = data.value.characters.first { it.id == story.characterId }
                 val persona = data.value.personas.find { it.id == story.personaId } ?: data.value.personas.first()
                 val preset = data.value.presets.find { it.id == story.presetId } ?: data.value.presets.first()
@@ -187,28 +269,37 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                 if (stopped) return@action
                 val injected = promptInjector?.invoke().orEmpty()
                 if (stopped) return@action
-                val turns = PromptEngine.build(character, persona, preset, story, config, selected, injected)
-                val response = Message(role = "assistant", text = "", status = "running", sequence = LongMemory.nextSequence(story), speakerName = character.name)
+                val turns = withContext(Dispatchers.Default) { PromptEngine.build(character, persona, preset, story, config, selected, injected, data.value.globalWorldBooks) }
+                val response = Message(role = "assistant", text = "", status = "running", displayPresetId = preset.id, displayChatMode = PromptEngine.chatMode(preset, story), sequence = LongMemory.nextSequence(story), speakerName = character.name)
                 outputId = response.id
                 val saved = story.copy(messages = story.messages + response, updated = System.currentTimeMillis())
-                store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) saved else it }) }
+                store.update { d -> d.copy(stories = d.stories.map { if (it.id == id) it.copy(messages = it.messages + response, updated = saved.updated) else it }) }
                 runUpdate { it.copy(promptChars = turns.sumOf { turn -> turn.content.length }) }
                 var firstToken = true
                 var lastPersist = 0L
-                client.chat(config, key, turns) { content ->
+                client.chat(config, key, turns, storyGeneration = true, isStopped = { stopped }) { content ->
                     if (firstToken) { firstToken = false; runUpdate { it.copy(firstTokenMs = (System.nanoTime() - started) / 1_000_000) } }
                     output = content; liveText.value = content
                     if (System.currentTimeMillis() - lastPersist > 600) {
                         persistReply(id, response.id, content, "running"); lastPersist = System.currentTimeMillis()
                     }
                 }
+                check(!stopped) { "已停止生成" }
                 persistReply(id, response.id, output, "complete")
+                if (variantPool.isNotEmpty()) attachVariants(id, response.id, variantPool, output)
                 completed = true
             } catch (e: Exception) {
-                outputId?.let { persistReply(id, it, output, if (output.isBlank()) "error" else "partial") }
+                outputId?.let { messageId ->
+                    if (variantPool.isNotEmpty() && output.isBlank()) restoreReply(id, messageId, variantPool)
+                    else {
+                        persistReply(id, messageId, output, if (output.isBlank()) "error" else "partial")
+                        if (variantPool.isNotEmpty()) attachVariants(id, messageId, variantPool, output)
+                    }
+                }
                 notice.value = if (stopped) "已停止，接收到的内容已保存" else (e.message ?: "连接中断，已保留接收到的内容")
             } finally {
                 runUpdate { it.copy(status = if (completed) "complete" else if (stopped) "stopped" else "failed", totalMs = (System.nanoTime() - started) / 1_000_000) }
+                replyCommit.reset()
                 runningStory.value = null; liveText.value = ""
                 val current = data.value.stories.find { it.id == id }
                 if (completed && (current?.memoryEnabled ?: settings.value.memoryEnabled) && settings.value.memoryAutoOrganize) organizeMemory(id, force = false)
@@ -216,9 +307,33 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private suspend fun persistReply(storyId: String, messageId: String, text: String, status: String) = store.update { data -> data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else {
+        if (status == "complete") check(replyCommit.beginCommit()) { "已停止生成" }
         val variables = if (status == "complete" && PluginManifests.enabled(settings.value, "mvu")) MvuVariables.merge(s.variables, text) else s.variables
         s.copy(messages = s.messages.map { if (it.id == messageId) it.copy(text = text, status = status) else it }, variables = variables)
     } }) }
+    /** Keep every regeneration of one reply; only the visible text is what the next request sends as history. */
+    private suspend fun attachVariants(storyId: String, messageId: String, pool: List<String>, generated: String) = store.update { data ->
+        data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else s.copy(messages = s.messages.map { m ->
+            if (m.id == messageId) m.withGeneratedVariant(generated, pool) else m
+        }) })
+    }
+    /** A regeneration that produced nothing restores the previous reply instead of leaving an empty page. */
+    private suspend fun restoreReply(storyId: String, messageId: String, pool: List<String>) = store.update { data ->
+        val restored = pool.last()
+        data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else s.copy(messages = s.messages.map { m ->
+            if (m.id == messageId) m.copy(text = restored, status = "complete", variants = pool, variantIndex = pool.lastIndex, edited = false) else m
+        }) })
+    }
+    /** Switch the visible regeneration; that text becomes the history the next request sends. */
+    fun switchVariant(storyId: String, messageId: String, delta: Int) = action {
+        require(runningStory.value == null) { "请先停止生成" }
+        store.update { data ->
+            val story = data.stories.firstOrNull { it.id == storyId } ?: return@update data
+            val message = story.messages.firstOrNull { it.id == messageId && it.variants.size > 1 } ?: return@update data
+            val next = message.steppedVariant(delta)
+            LongMemory.invalidate(data.copy(stories = data.stories.map { s -> if (s.id != storyId) s else s.copy(messages = s.messages.map { if (it.id == messageId) next else it }) }), storyId, messageId)
+        }
+    }
     /** A card panel edited its MVU state; keep it with the story so other pages can read it. */
     fun saveBridgeVariables(storyId: String, raw: String) = action {
         if (!PluginManifests.enabled(settings.value, "mvu")) return@action
@@ -233,10 +348,9 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
             LongMemory.invalidate(changed, storyId, message.id)
         }
     }
-    fun remember(storyId: String, message: Message) = action {
-        require(message.text.isNotBlank())
-        store.update { data -> val story = data.stories.first { it.id == storyId }; val source = LongMemory.source(message, story.messages.indexOfFirst { it.id == message.id }); data.copy(memories = data.memories + Memory(storyId = storyId, content = message.text, sourceIds = listOf(message.id), sources = listOf(source))) }
-        notice.value = "已存为本地记忆"
+    fun favorite(storyId: String, message: Message, excerpt: String) = action {
+        store.update { LongMemory.favorite(it, storyId, message, excerpt) }
+        notice.value = "已加入记忆收藏"
     }
     fun saveMemory(memory: Memory) = action {
         store.update { data ->
@@ -247,32 +361,37 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
                 data.copy(memories = data.memories + memory.copy(kind = "manual", manual = true, archiveId = archive, vector = emptyList(), fingerprint = "", vectorHash = ""))
             }
         }
-        if (memory.content.isNotBlank()) memoryRunner.index(memory.storyId)
+
     }
     fun deleteMemory(id: String) = action { store.update { it.copy(memories = it.memories.filterNot { m -> m.id == id }) } }
     fun setStoryMemory(id: String, enabled: Boolean) { if (!enabled && memoryJobStory.value == id) memoryRunner.pause(); updateStory(id) { it.copy(memoryEnabled = enabled) } }
     /** Turn memory on for a story: reuse its archive, or create the next numbered archive and adopt its legacy records. */
-    fun enableMemory(id: String) = action {
+    fun enableMemory(id: String, newArchive: Boolean = false) = action {
         store.update { data ->
             val story = data.stories.find { it.id == id } ?: return@update data
-            val existing = data.memoryArchives.firstOrNull { it.id == story.memoryArchiveId }
-            if (existing != null) return@update data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true) else it })
-            val archive = MemoryArchive(name = "存档 ${data.memoryArchives.size + 1}", storyId = id)
-            val taggedMemories = data.memories.map { if (it.storyId == id && it.archiveId.isBlank()) it.copy(archiveId = archive.id) else it }
-            val taggedSegments = data.memorySegments.map { if (it.storyId == id && it.archiveId.isBlank()) it.copy(archiveId = archive.id) else it }
+            val existing = data.characterArchives(story).firstOrNull { it.id == story.memoryArchiveId }
+            if (existing != null && !newArchive) return@update data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true) else it })
+            val archive = MemoryArchive(name = "存档 ${data.characterArchives(story).size + 1}", storyId = id, characterId = story.characterId)
+            val taggedMemories = data.memories.map { if (it.storyId == id && it.archiveId.ifBlank { id } == id) it.copy(archiveId = archive.id) else it }
+            val taggedSegments = data.memorySegments.map { if (it.storyId == id && it.archiveId.ifBlank { id } == id) it.copy(archiveId = archive.id) else it }
             data.copy(memoryArchives = data.memoryArchives + archive, memories = taggedMemories, memorySegments = taggedSegments, stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true, memoryArchiveId = archive.id) else it })
         }
     }
     fun activateArchive(id: String, archiveId: String) = action {
-        store.update { data -> if (data.memoryArchives.none { it.id == archiveId }) data else data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true, memoryArchiveId = archiveId) else it }) }
+        store.update { data -> val story = data.stories.first { it.id == id }; require(data.characterArchives(story).any { it.id == archiveId }) { "只能选择当前角色的存档" }; data.copy(stories = data.stories.map { if (it.id == id) it.copy(memoryEnabled = true, memoryArchiveId = archiveId) else it }) }
     }
-    fun renameArchive(archiveId: String, name: String) = action {
+    fun renameArchive(storyId: String, archiveId: String, name: String) = action {
         require(name.isNotBlank())
-        store.update { data -> data.copy(memoryArchives = data.memoryArchives.map { if (it.id == archiveId) it.copy(name = name.trim().take(40)) else it }) }
+        store.update { data -> require(data.archiveOwner(archiveId) == data.stories.first { it.id == storyId }.characterId); data.copy(memoryArchives = data.memoryArchives.map { if (it.id == archiveId) it.copy(name = name.trim().take(40)) else it }) }
     }
     /** Called when a session opens: keep archives/index fresh without waiting for the next send. */
     /** Remove an archive: its memories and segments go with it, sessions fall back to memory off. */
-    fun deleteArchive(archiveId: String) = action { store.update { removeArchive(it, archiveId) } }
+    fun deleteArchive(storyId: String, archiveId: String) = action {
+        store.update { data ->
+            require(data.archiveOwner(archiveId) == data.stories.first { it.id == storyId }.characterId)
+            removeArchive(data, archiveId)
+        }
+    }
     /** Merge one archive into another: re-tag records, deduplicate equal memories and segments by content. */
     fun mergeArchives(sourceId: String, targetId: String) = action { require(sourceId != targetId); store.update { mergeArchives(it, sourceId, targetId) } }
     fun onStoryOpened(id: String) = action {
@@ -283,8 +402,6 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         memoryBusy.value = true; memoryJobStory.value = id
         try {
             memoryRunner.archive(id, force = false)
-            val pending = store.data.first().memorySegments.count { it.archiveId.ifBlank { it.storyId } == archiveId(story) && it.status in setOf("pending", "error") }
-            if (pending > 0 && config.memoryAutoOrganize) memoryRunner.organize(id, force = false) else memoryRunner.index(id)
         } catch (e: Exception) {
             notice.value = e.message ?: "记忆整理未完成，原文已保留"
         } finally { memoryBusy.value = false; memoryJobStory.value = null }
@@ -313,11 +430,14 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         if (java.net.URI(value.embeddingUrl).host == "open.bigmodel.cn") require(value.dimensions in 256..2048) { "智谱向量维度需为 256–2048" }
         if (previous.embeddingUrl != value.embeddingUrl && store.secret("embedding").isNotBlank()) require(embeddingKey != null) { "更换向量服务时请重新填写或清除旧密钥" }
         if (!value.summaryUseChatModel) {
-            require(value.summaryModel.isNotBlank()) { "请填写独立总结模型名称" }
+            require(value.summaryModel.isNotBlank()) { "请填写或选择独立总结模型名称" }
             if (previous.summaryUrl != value.summaryUrl && store.secret("summary").isNotBlank()) require(summaryKey != null) { "更换总结服务时请重新填写或清除旧密钥" }
+        } else {
+            require(value.summaryChannelId.isBlank() || value.channels.any { it.id == value.summaryChannelId }) { "用于总结的渠道已不存在，请重新选择模型" }
+            require(value.summaryChatModel.isNotBlank() || value.summaryChannelId.isBlank()) { "请选择要用于总结的模型" }
         }
         embeddingKey?.let { store.setSecret("embedding", it.trim()) }; summaryKey?.let { store.setSecret("summary", it.trim()) }
-        store.updateSettings { it.copy(memoryEnabled = value.memoryEnabled, memoryAutoOrganize = value.memoryAutoOrganize, embeddingUrl = value.embeddingUrl, embeddingModel = value.embeddingModel, dimensions = value.dimensions, embeddingSendDimensions = value.embeddingSendDimensions, memoryChunkChars = value.memoryChunkChars, memoryRetrievalTimeoutMs = value.memoryRetrievalTimeoutMs, memoryTokenBudget = value.memoryTokenBudget, summaryUseChatModel = value.summaryUseChatModel, summaryUrl = value.summaryUrl, summaryModel = value.summaryModel) }
+        store.updateSettings { it.copy(memoryEnabled = value.memoryEnabled, memoryAutoOrganize = value.memoryAutoOrganize, embeddingUrl = value.embeddingUrl, embeddingModel = value.embeddingModel, dimensions = value.dimensions, embeddingSendDimensions = value.embeddingSendDimensions, memoryChunkChars = value.memoryChunkChars, memoryRetrievalTimeoutMs = value.memoryRetrievalTimeoutMs, memoryTokenBudget = value.memoryTokenBudget, summaryUseChatModel = value.summaryUseChatModel, summaryUrl = value.summaryUrl, summaryModel = value.summaryModel, summaryChannelId = value.summaryChannelId, summaryChatModel = value.summaryChatModel) }
         summaryKeySaved.value = store.secret("summary").isNotBlank()
         keyStatus.value = keyStatus.value.first to store.secret("embedding").isNotBlank()
         notice.value = "记忆模型设置已保存到本机"; done()
@@ -328,16 +448,35 @@ class MioViewModel(application: Application) : AndroidViewModel(application) {
         runningStory.value = "test"
         action { try { client.chat(settings.value.copy(maxTokens = 64), store.secret("channel_${settings.value.activeChannelId}"), listOf(ChatTurn("user", "Reply OK."))) {}; notice.value = "连接成功，模型已返回正文" } finally { runningStory.value = null } }
     }
-    suspend fun exportData(output: java.io.OutputStream) = store.exportBackup(output)
-    fun restore(file: java.io.File) = action {
+    suspend fun exportData(output: java.io.OutputStream, password: String) = store.exportBackup(output, password)
+    fun restore(file: java.io.File, password: String = "") = action {
         require(runningStory.value == null && !memoryBusy.value) { "请等待当前 API 操作结束" }
         val incoming = withContext(Dispatchers.IO) { file.inputStream().use { BackupArchive.read(it, getApplication<Application>().cacheDir) } }
-        try { withContext(Dispatchers.IO) { store.restoreBackup(incoming) } } finally { incoming.close(); file.delete() }
+        try { withContext(Dispatchers.IO) { store.restoreBackup(incoming, password) } } finally { incoming.close(); file.delete() }
         val config = store.settings.first()
         keyStatus.value = store.secret("channel_${config.activeChannelId}").isNotBlank() to store.secret("embedding").isNotBlank()
-        notice.value = "角色、图片、会话与记忆已恢复" + if (incoming.settings != null) "，外观和字体已恢复；API 密钥保持本机原值" else "；旧格式不含外观设置，已保留本机设置与密钥"
+        summaryKeySaved.value = store.secret("summary").isNotBlank()
+        notice.value = if (incoming.privateFile != null) "备份已恢复，包括密钥和角色卡本地状态" else "角色、图片、会话与记忆已恢复" + if (incoming.settings != null) "，外观和字体已恢复；API 密钥保持本机原值" else "；旧格式不含外观设置，已保留本机设置与密钥"
 
     }
     override fun onCleared() { client.stop(); memoryRunner.close(); super.onCleared() }
 }
 
+
+/** A stop can win until the store acquires its write lock and begins the final update. */
+internal class ReplyCommit {
+    @Volatile var stopped = false
+        private set
+    private var committing = false
+    @Synchronized fun reset() { stopped = false; committing = false }
+    @Synchronized fun stop(): Boolean {
+        if (committing) return false
+        stopped = true
+        return true
+    }
+    @Synchronized fun beginCommit(): Boolean {
+        if (stopped) return false
+        committing = true
+        return true
+    }
+}

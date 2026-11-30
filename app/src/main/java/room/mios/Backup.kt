@@ -56,7 +56,7 @@ object BackupCodec {
             unique(settings.readingBackgrounds.map { it.id })
             settings.availableReadingProfiles().forEach { profile ->
                 require(profile.fontId in setOf("serif", "sans") || settings.readingFonts.any { it.id == profile.fontId }) { "阅读方案缺少字体" }
-                require(profile.backgroundId in setOf("mist", "window", "shelf", "night") || settings.readingBackgrounds.any { it.id == profile.backgroundId }) { "阅读方案缺少背景" }
+                require(profile.backgroundId in setOf("solid", "stardust", "mist", "window", "shelf", "night") || settings.readingBackgrounds.any { it.id == profile.backgroundId }) { "阅读方案缺少背景" }
                 settings.withReadingProfile(profile, false)
             }
     }
@@ -66,7 +66,12 @@ object BackupCodec {
         unique(data.memories.map { it.id }); unique(data.memorySegments.map { it.id })
         require(data.stories.all { s -> data.characters.any { it.id == s.characterId } }) { "备份中的角色引用不完整" }
         data.stories.forEach { unique(it.messages.map { m -> m.id }) }
-        require(data.memories.all { m -> data.stories.any { it.id == m.storyId } } && data.memorySegments.all { m -> data.stories.any { it.id == m.storyId } }) { "备份中的记忆引用不完整" }
+        val stories = data.stories.mapTo(hashSetOf()) { it.id }
+        val archives = data.memoryArchives.associateBy { it.id }
+        fun knownOrigin(storyId: String, archiveId: String): Boolean =
+            storyId in stories || archives[archiveId]?.characterId?.isNotBlank() == true
+        require(data.memories.all { knownOrigin(it.storyId, it.archiveId) } &&
+            data.memorySegments.all { knownOrigin(it.storyId, it.archiveId) }) { "备份中的记忆引用不完整" }
     }
     fun safeName(name: String) { require(name.matches(Regex("[A-Za-z0-9_-]+\\.font"))) { "备份字体文件名不合法" } }
     private fun unique(ids: List<String>) { require(ids.all { it.isNotBlank() } && ids.size == ids.distinct().size) { "备份包含重复或空标识" } }

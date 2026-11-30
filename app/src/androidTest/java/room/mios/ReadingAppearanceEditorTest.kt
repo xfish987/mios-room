@@ -50,12 +50,12 @@ class ReadingAppearanceEditorTest {
 
     @Test fun portraitToggleAndPreviewUseTheEditedProfile() {
         open()
-        ui.onNodeWithText("显示当前发送者的头像").performScrollTo().performClick()
+        ui.onNodeWithText("我的消息背景显示我的头像").performScrollTo().performClick()
         ui.onNodeWithText("保存并启用").performClick()
         ui.runOnIdle { assertFalse(settings.value.activeReadingProfile().showPortrait) }
         ui.onNodeWithText("预览").performClick()
         ui.onNodeWithContentDescription("关闭预览").assertIsDisplayed()
-        ui.onNodeWithTag("book-avatar-preview-assistant").assertDoesNotExist()
+        ui.onNodeWithTag("book-avatar-preview-assistant").assertExists()
         ui.onNodeWithText("你 · 回应").performClick()
         ui.onNodeWithTag("book-avatar-preview-user").assertDoesNotExist()
     }

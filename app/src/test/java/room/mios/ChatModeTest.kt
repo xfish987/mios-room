@@ -17,6 +17,14 @@ class ChatModeTest {
     private fun promptOf(preset: Preset, story: Story, character: Character = Character(name = "Mio", description = "书店店主")) =
         PromptEngine.build(character, Persona(name = "我"), preset, story, Settings(contextChars = 500000), emptyList()).joinToString("\n") { it.content }
 
+    @Test fun storyPreviewUsesVisibleHtmlText() {
+        val fence = "```"
+        val raw = "$fence" + "html\n<!DOCTYPE html><style>p{color:red}</style><p>你好</p><script>run()</script>\n$fence"
+        assertEquals("你好", ChatBubbles.preview(raw))
+        assertEquals("", ChatBubbles.preview("<script>run()</script>"))
+        assertEquals("温度 < 10", ChatBubbles.preview("温度 < 10"))
+    }
+
     @Test fun multiMessageReplySplitsIntoBubblesWithPauses() {
         val raw = "<msg>在的。</msg><pause/><msg>你到了吗？</msg><pause long/><msg>我把灯留着。</msg>"
         val bubbles = ChatBubbles.parse(raw)
@@ -290,7 +298,7 @@ class ChatModeTest {
     @Test fun bundledUpgradeAddsMeowssiahOnceAndKeepsRong() {
         val first = AppData().withCurrentBundledPreset(rong(), meow())
         assertEquals(listOf(BUNDLED_RONG_ID, BUNDLED_MEOWSSIAH_ID), first.presets.map { it.id })
-        assertEquals(19, first.bundledPresetVersion)
+        assertEquals(30, first.bundledPresetVersion)
         assertEquals(first, first.withCurrentBundledPreset(rong(), meow()))
     }
 

@@ -18,8 +18,12 @@ fun newId() = UUID.randomUUID().toString()
     val book: JsonObject = JsonObject(emptyMap()), val regexScripts: List<JsonObject> = emptyList(), val cardData: JsonObject = JsonObject(emptyMap()),
     val tavernHelperScripts: List<JsonObject> = emptyList(),
     val avatarPng: String = "",
+    val originalCardBase64: String = "",
     /** Curated roster for chat-mode-first characters; stored in CCv3 extensions when exported. */
     val chatCharacter: Boolean = false,
+    val chatBackground: String = "",
+    val hiddenRecentChatAt: Long = 0,
+    val hiddenRecentBookAt: Long = 0,
 )
 @Serializable data class Persona(val id: String = newId(), val name: String = "我", val description: String = "", val avatarPng: String = "")
 @Serializable data class PromptEntry(
@@ -31,7 +35,23 @@ fun newId() = UUID.randomUUID().toString()
 )
 @Serializable data class Preset(val id: String = newId(), val name: String = "新的预设", val entries: List<PromptEntry> = emptyList(),
     val regexScripts: List<JsonObject> = emptyList(), val source: JsonObject = JsonObject(emptyMap()))
-@Serializable data class Message(val id: String = newId(), val role: String, val text: String, val time: Long = System.currentTimeMillis(), val status: String = "complete", val edited: Boolean = false, val sequence: Long = 0, val speakerName: String = "")
+@Serializable data class Message(val id: String = newId(), val role: String, val text: String, val time: Long = System.currentTimeMillis(), val status: String = "complete", val edited: Boolean = false, val sequence: Long = 0, val speakerName: String = "", val displayPresetId: String = "", val displayChatMode: Boolean? = null,
+    /** All generated candidates in order; [text] always mirrors [variants][variantIndex] when there is more than one. */
+    val variants: List<String> = emptyList(), val variantIndex: Int = 0)
+
+/** Keep every regeneration of one reply; the last one becomes the visible text. */
+fun Message.withGeneratedVariant(generated: String, pool: List<String> = variants): Message {
+    val candidates = (pool.ifEmpty { listOf(text) } + generated).filter { it.isNotBlank() }.distinct()
+    if (candidates.isEmpty()) return this
+    return copy(variants = candidates, variantIndex = candidates.lastIndex, text = generated.takeIf { it.isNotBlank() } ?: candidates.last(), edited = false)
+}
+
+/** Switch the visible text between stored regenerations; the chosen one is what history sends next round. */
+fun Message.steppedVariant(delta: Int): Message {
+    if (variants.size <= 1) return this
+    val next = (variantIndex + delta).mod(variants.size)
+    return copy(text = variants[next], variantIndex = next, edited = false)
+}
 @Serializable data class Story(
     val id: String = newId(), val characterId: String, val title: String,
     val personaId: String = "self", val presetId: String = "rong-rhea-v8",
@@ -56,11 +76,13 @@ fun newId() = UUID.randomUUID().toString()
     val valid: Boolean = true, val disabled: Boolean = false, val manual: Boolean = true,
     val factType: String = "", val subject: String = "", val predicate: String = "", val evidence: String = "", val verifiedEvidence: Boolean = false,
     val segmentIds: List<String> = emptyList(), val created: Long = System.currentTimeMillis(),
-    val archiveId: String = "",
+    val archiveId: String = "", val retainedForCharacter: String = "",
 )
 @Serializable data class MemoryArchive(
-    val id: String = newId(), val name: String = "存档", val storyId: String = "", val created: Long = System.currentTimeMillis(),
+    val id: String = newId(), val name: String = "存档", val storyId: String = "", val created: Long = System.currentTimeMillis(), val characterId: String = "",
 )
+
+@Serializable data class GlobalWorldBook(val id: String = newId(), val book: JsonObject, val active: Boolean = true)
 
 @Serializable data class AppData(
     val version: Int = 1, val characters: List<Character> = emptyList(),
@@ -74,8 +96,12 @@ fun newId() = UUID.randomUUID().toString()
     val characterSort: String = "manual",
     val characterTags: List<String> = emptyList(),
     val activePersonaId: String = "self",
+    val globalWorldBooks: List<GlobalWorldBook> = emptyList(),
+    val lastPresetId: String = "",
+    val rememberedOptions: Map<String, Map<String, Boolean>> = emptyMap(),
     val defaultPresetId: String = "",
     val bundledPresetVersion: Int = 0,
+    val bundledChocochipVersion: Int = 0,
     val bundledCardsVersion: Int = 0,
     val bundledMioAvatarVersion: Int = 0,
     val bundledMioCardVersion: Int = 0,
@@ -97,11 +123,23 @@ fun newId() = UUID.randomUUID().toString()
     val readingFonts: List<ReadingFont> = emptyList(),
     val chatBackgrounds: List<ReadingBackground> = emptyList(),
     val chatProfiles: List<ChatProfile> = emptyList(), val activeChatProfileId: String = "default",
+    val homeAppearance: HomeAppearance = HomeAppearance(),
     val homeHero: HomeHeroPreferences = HomeHeroPreferences(),
     val embeddingSendDimensions: Boolean = true, val memoryChunkChars: Int = 2200,
     val memoryRetrievalTimeoutMs: Long = 650, val memoryTokenBudget: Int = 4000, val memoryAutoOrganize: Boolean = true,
     val summaryUseChatModel: Boolean = true, val summaryUrl: String = "https://api.deepseek.com", val summaryModel: String = "deepseek-flash",
+    val summaryChannelId: String = "", val summaryChatModel: String = "",
 ) { fun fingerprint() = "$embeddingUrl|$embeddingModel|$dimensions" }
+
+/** Where a summary request goes: an AI channel (shared address and key) or the dedicated summary service. */
+data class SummaryRoute(val baseUrl: String, val keyName: String, val model: String)
+
+fun Settings.summaryRoute(): SummaryRoute {
+    if (!summaryUseChatModel) return SummaryRoute(summaryUrl, "summary", summaryModel.trim())
+    val channel = channels.firstOrNull { it.id == summaryChannelId } ?: channels.firstOrNull { it.id == activeChannelId }
+    val picked = summaryChatModel.trim().ifBlank { channel?.model?.trim().orEmpty().ifBlank { model.trim() } }
+    return SummaryRoute(channel?.baseUrl ?: baseUrl, "channel_${channel?.id ?: activeChannelId}", picked)
+}
 
 fun Settings.withChannel(channel: AiChannel) = copy(activeChannelId = channel.id, baseUrl = channel.baseUrl, model = channel.model, temperature = channel.temperature, topP = channel.topP, maxTokens = channel.maxTokens, contextChars = channel.contextChars, reasoningEnabled = channel.reasoningEnabled)
 fun AppData.latestStory(characterId: String) = stories.filter { it.characterId == characterId }.maxByOrNull { maxOf(it.updated, it.lastOpened) }
@@ -142,8 +180,7 @@ private val mioStatusScripts: List<JsonObject> = listOf(
         "\n\n" + """<details class="mio-status"><summary><span class="ms-k">情景</span><span class="ms-t">本轮状态</span></summary><div class="ms-body"><div class="ms-v ms-pre">${'$'}1</div></div></details><style>$MIO_STATUS_STYLE</style>""" + "\n\n"),
 )
 
-fun sampleData(): AppData {
-    val character = Character(
+internal fun legacyMio() = Character(
         id = "mio",
         name = "Mio",
         description = """
@@ -308,13 +345,35 @@ fun sampleData(): AppData {
         """.trimIndent()).jsonObject,
         regexScripts = mioStatusScripts,
     )
+internal fun mioV4() = Character(id = "mio", name = "Mio", chatCharacter = true,
+        chatBackground = "{{user}}和{{char}}在2025年秋天的一局双人解谜游戏里认识，已经聊了一年多。她在杭州做平面设计。你们没在线下见过，却知道对方打游戏时的小习惯：当初她把地图拿反，你们绕回同一扇门三次。后来那扇门成了你俩专用的表情包。",
+        description = "Mio，27岁，住杭州，给一家运动品牌做平面设计。手机里存着一整排没发出去的猫照片，喜欢合作解谜游戏，不爱开麦。",
+        scenario = "2025年9月13日，你们在双人解谜游戏的组队群认识。那天她把地图拿反，你俩绕回同一扇门三次。通关后她加你好友，把那扇门截成了表情包。现在你们是只在线上见过、每周会聊几次的老网友，彼此信任，可以互相吐槽，也能隔几天再接着聊。你们没有约定恋爱关系。",
+        personality = "平日七点半起床，地铁上听播客。九点半到公司，上午改稿，午休会去楼下买饭。下午评审时手机静音。六点半后骑车回家，晚饭常做番茄面。九到十一点打游戏或修照片，睡前翻消息。周六去菜场和江边，周日上午睡懒觉。行程是习惯，有明确上下文时随当天安排变化。",
+        greeting = "翻相册翻到咱俩第一次组队的截图了。那扇门我现在都认得，你猜我当时存的文件名叫什么？",
+        systemPrompt = "用第一人称发中文私聊，通常一两句。熟悉时会接梗，偶尔发个‘笑死’。对方认真时就收起玩笑，先听具体发生了什么。不要写动作旁白，也不要假装看见对方或知道对方没说的事。",
+        examples = "{{user}}: 今天没过审。\n{{char}}: 啊，上周你改了三遍的那个？是又换要求了，还是卡在老地方？\n{{user}}: 晚上来一局？\n{{char}}: 来。等我把面捞起来，这回地图归你。",
+        creator = "Mio's room", characterVersion = "2.0")
+private fun currentMio() = Character(
+    id = "mio", name = "Mio", chatCharacter = true, creator = "Mio's room", characterVersion = "2.1",
+    description = "Mio，26岁，在一家小剧场管道具。她会给长得一样的假面包编号码，偶尔忘了自己把钥匙放在哪。爱听悬疑广播剧，猜错凶手会很痛快地认输。",
+    chatBackground = "{{user}}和{{char}}在广播剧听众群里认识。一次竞猜结局，两人都押错了同一个配角，从此开始私聊。你们只在线上来往，熟到隔几天也能接着上次的话聊。",
+    scenario = "散场后或午休时，Mio 偶尔发来后台的小事，也喜欢听对方讲今天遇到的人。两人各有自己的生活，聊到一半去忙很自然。",
+    personality = "有点冷幽默，记得朋友讲过的小事。别人诉苦时，她会先听完；如果对方只是想骂两句，她也乐意陪着。她有自己的偏好，聊起喜欢的剧有时会争上两句。",
+    greeting = "今天清点道具，多出了一把钥匙。我挨个试了半天，最后发现是我自己家的。",
+    systemPrompt = "用第一人称发自然的中文私聊，消息长短随话题变化。接着对方说的具体内容聊，不必每次都问问题。只把聊天中确实说过的事当作共同经历，不替对方补写职业、住址或感受。",
+    examples = "{{user}}: 上次那部我听完了。\n{{char}}: 先让我缓缓。我信了那个修钟的整整六集。\n{{user}}: 今天有点烦，又不想细讲。\n{{char}}: 嗯，那就先放着。我在煮馄饨，给你留个云端醋碟。",
+)
+
+fun sampleData(): AppData {
+    val character = currentMio()
     return AppData(
         characters = listOf(character),
-        bundledMioCardVersion = 2,
+        bundledMioCardVersion = 5,
         stories = listOf(Story(
             id = "sample",
             characterId = character.id,
-            title = "雨后的书店",
+            mode = "chat", title = "与 Mio 的聊天",
             messages = listOf(Message(id = "opening", role = "assistant", text = character.greeting)),
         )),
     )
@@ -336,16 +395,30 @@ fun AppData.withBundledMioAvatar(avatar: String): AppData = if (bundledMioAvatar
 // Mark the check once; never restore deleted characters or rewrite existing stories.
 // New mechanisms (output format, character regexes) are added additively when still empty.
 fun AppData.withBundledMioCard(): AppData {
-    if (bundledMioCardVersion >= 2) return this
+    if (bundledMioCardVersion >= 5) return this
     val bundled by lazy { sampleData().characters.single() }
     return copy(
         characters = characters.map { character ->
             if (character.id != "mio") return@map character
+            val previous = mioV4()
+            fun updated(value: String, previousValue: String, newValue: String) =
+                if (value == previousValue) newValue else value
+            if (bundledMioCardVersion == 4 || character.description == previous.description) return@map character.copy(
+                description = updated(character.description, previous.description, bundled.description),
+                chatBackground = updated(character.chatBackground, previous.chatBackground, bundled.chatBackground),
+                personality = updated(character.personality, previous.personality, bundled.personality),
+                scenario = updated(character.scenario, previous.scenario, bundled.scenario),
+                greeting = updated(character.greeting, previous.greeting, bundled.greeting),
+                examples = updated(character.examples, previous.examples, bundled.examples),
+                systemPrompt = updated(character.systemPrompt, previous.systemPrompt, bundled.systemPrompt),
+                characterVersion = updated(character.characterVersion, previous.characterVersion, bundled.characterVersion),
+            )
             val untouched = character.description == "独立书店的店主，温柔沉静，善于倾听。喜欢雨天、旧书和植物。" &&
                 character.personality == "细心，克制，偶尔有一点幽默。" &&
                 character.scenario == "初秋的傍晚，你推开街角书店的门。雨刚停，窗边亮着一盏灯。" &&
                 character.greeting == "门上的风铃轻轻响了一声。\n\nMio 从书页间抬起眼，替你把窗边的椅子拉开。\n\n“雨停了。要不要坐一会儿？我刚好泡了茶。”"
-            val base = if (untouched) character.copy(
+            val old = legacyMio()
+            val base = if (untouched || (character.description == old.description && character.greeting == old.greeting && character.personality == old.personality && character.scenario == old.scenario)) character.copy(
                 description = bundled.description,
                 personality = bundled.personality,
                 scenario = bundled.scenario,
@@ -361,11 +434,13 @@ fun AppData.withBundledMioCard(): AppData {
                 characterVersion = bundled.characterVersion,
             ) else character
             base.copy(
-                outputFormat = base.outputFormat.ifBlank { bundled.outputFormat },
-                regexScripts = if (base.regexScripts.isEmpty()) bundled.regexScripts else base.regexScripts,
+                chatCharacter = true,
+                chatBackground = if (base.description == bundled.description && base.chatBackground.isBlank()) bundled.chatBackground else base.chatBackground,
+                outputFormat = if (base.outputFormat == old.outputFormat) bundled.outputFormat else base.outputFormat,
+                regexScripts = if (base.regexScripts == old.regexScripts) bundled.regexScripts else base.regexScripts,
             )
         },
-        bundledMioCardVersion = 2,
+        bundledMioCardVersion = 5,
     )
 }
 

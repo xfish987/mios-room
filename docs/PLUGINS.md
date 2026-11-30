@@ -1,22 +1,43 @@
 # 插件系统设计（0.5.0）
 
+## 0.5.4 修复记录
+
+工坊快照依赖正则与脚本目标的 avatar 等于宿主角色 ID，0.5.4 已对齐并以本地控制器验证。工坊安装和跨重启写回仍未验收。
+
+
 ## 结论：不直接装载 SillyTavern 扩展
 
 Tavern Helper 是浏览器扩展，依赖 SillyTavern 的 DOM、扩展宿主、事件总线、聊天 DOM 与设置存储。把它的 `manifest.json` 或源码原样塞进 App 的 WebView 不能工作，也不安全。卡里的 `data.extensions.tavern_helper.scripts` 是「卡片自带脚本」，不是可安装扩展包。
 
 Mio’s room 的做法是：**内置等价能力的原生插件 + 一个受控的兼容宿主**，让卡片脚本按它熟悉的 API 运行，而不是假装能安装 ST 扩展。
 
+## 龙血玄黄·数据库
+
+聊天与阅读页从「三点 → 插件 → 龙血玄黄·数据库」进入。记忆表、收藏、原文、来源校验、整理任务、召回记录和模型配置共用原有本地记忆库。设置里的插件卡可修改默认开关和模型，聊天里的开关控制当前会话。收藏可在关闭召回时保存。
+
+存档按角色卡 ID 隔离。同一角色的会话可以选择已有存档；恢复旧备份时，按来源会话的角色拆分曾混用的存档。消息长按可复制、分享、收藏整段或选区。收藏默认置顶，来源失效后保留摘录供查看。向量按配置的模型指纹参与混合召回，未配置时使用本地关键词排序。
+
+总结模型可以在「记忆模型」里从已连接渠道的模型列表中选择（地址和密钥随所选渠道），也可以改用独立的总结服务并从该服务拉取模型列表；同一页可以查看实际发送的总结提示词。整理时某个片段总结失败会先跳过，继续整理后面的片段，失败的片段按退避稍后重试，不会因为一段失败挡住整条队列。
+
+表格维护和辅助填表参考上游 1.3.10，Android 版使用 Kotlin 和 Compose。上游酒馆脚本 API、全部表格模板与导入导出格式尚未适配。[上游项目](https://github.com/AlbusKen/shujuku/tree/8a66a78)
+
+## Prompt Template/提示词模板
+
+此插件默认开启，沿用本地世界书 EJS 条件和变量渲染。在生成前，`<%- await getwi(null, '名称') -%>` 可按条目名称读取本角色世界书，包含专供引用、未独立激活的条目。《道渊》5.5.7 的仙界与玄天界控制条目共有 16 处此类引用。关闭插件后跳过包含模板的条目，普通世界书继续生效。
+
+当前适配范围为本地世界书；上游的异步扩展 API、跨书读取、提示注入指令及回复后处理尚未实现。[上游项目](https://gitlab.com/zonde306/ST-Prompt-Template)
+
 ## 插件模型
 
 每个插件有固定清单（`PluginManifest`）：
 
-- `id`：`tavern-helper` / `mvu` / `stscript` / `remote-assets`
+- `id`：`tavern-helper` / `mvu` / `stscript` / `remote-assets` / `shujuku`
 - `name`、`version`、`description`
 - `capabilities`：`card-scripts`、`variables`、`slash-commands`、`network`
 - `defaultEnabled`：默认开启；用户可在设置 → 插件管理关闭
 - 状态保存在 `Settings.pluginStates`，不随聊天/备份写入任何密钥
 
-本轮内置四个插件：
+内置插件包括「龙血玄黄·数据库」、「Prompt Template/提示词模板」和以下四个兼容插件。
 
 1. **Tavern Helper 兼容宿主**（`tavern-helper`）
    - 在消息页注入 `TavernHelper` / `SillyTavern` / `Mvu` / `toastr` / lodash 子集。

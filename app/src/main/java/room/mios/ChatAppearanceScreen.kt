@@ -53,7 +53,12 @@ internal fun ChatAppearanceEditor(settings: Settings, onSave: (ChatProfile, Bool
                 }
                 DropdownMenu(menu, { menu = false }) { profiles.forEach { p ->
                     DropdownMenuItem(text = { Text(p.name + if (p.id == active.id) " · 已启用" else "") }, onClick = { menu = false; guard { select(p); onActivate(p.id) } })
-                } }
+                }
+                    if (profiles.none { it.id == "midnight" }) DropdownMenuItem(text = { Text("黑夜") }, onClick = {
+                        menu = false
+                        guard { val p = ChatProfile(id = "midnight", name = generateSequence("黑夜") { it + "·" }.first { n -> profiles.none { it.name == n } }).withStardustColors(); select(p); onSave(p, true) }
+                    })
+                }
             }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 listOf("新增", "重命名", "另存为", "删除").forEach { action -> TextButton(onClick = {
@@ -66,7 +71,7 @@ internal fun ChatAppearanceEditor(settings: Settings, onSave: (ChatProfile, Bool
         item {
             Text("聊天背景", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (listOf("none" to "纯色", "avatar" to "当前角色头像") + readingBackgrounds + settings.chatBackgrounds.map { it.id to it.name }).forEach { (id, label) ->
+                (listOf("none" to "纯色", "avatar" to "当前角色头像") + readingBackgrounds.filterNot { it.first == "solid" } + settings.chatBackgrounds.map { it.id to it.name }).forEach { (id, label) ->
                     FilterChip(draft.backgroundId == id, { draft = draft.copy(backgroundId = id) }, label = { Text(label) })
                 }
             }
@@ -118,7 +123,7 @@ private fun ChatFontChoice(label: String, value: String, onChange: (String) -> U
 
 /** Imports just the selected photo; the editor never retains a provider URI. */
 @Composable
-private fun ChatPhotoButton(label: String, onPhoto: (String) -> Unit) {
+internal fun ChatPhotoButton(label: String, onPhoto: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val receive by rememberUpdatedState(onPhoto)

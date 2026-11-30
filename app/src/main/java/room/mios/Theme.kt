@@ -57,7 +57,7 @@ val MioColors = lightColorScheme(primary = Mauve, onPrimary = Color.White, prima
         "leaf" -> R.drawable.ic_leaf; "more" -> R.drawable.ic_ellipsis; "up" -> R.drawable.ic_arrow_up
         "down" -> R.drawable.ic_arrow_down; "check" -> R.drawable.ic_check; "delete" -> R.drawable.ic_trash_2
         "download" -> R.drawable.ic_download; "upload" -> R.drawable.ic_upload; "moon" -> R.drawable.ic_moon
-        "edit" -> R.drawable.ic_pencil; "image" -> R.drawable.ic_image; else -> R.drawable.ic_x
+        "edit" -> R.drawable.ic_pencil; "image" -> R.drawable.ic_image; "expand" -> R.drawable.ic_expand_cards; else -> R.drawable.ic_x
     }
     Icon(painterResource(id), label, modifier.size(22.dp), tint = tint)
 }

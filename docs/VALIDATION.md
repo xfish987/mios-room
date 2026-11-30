@@ -1,5 +1,10 @@
 # 开发预览验收
 
+## 0.5.4 修复记录
+
+缓存控制器与真实卡侧适配器读取内置《道渊》v5.5.7，离线回归返回非空 snapshot。运行 node scripts/qa/workshop-snapshot.mjs 可复验。MockWebServer 已收到带有 system 注入且位置正确的请求。完整工坊页面、保存后重启及真实供应商请求仍待验收。
+
+
 ## 0.5.3 外链运行时、注入提示词与卡片命令入口（2026-11-26）
 
 - 背景：`道渊小手机` 日志报 `CDN 外链运行时加载失败`。排查结论：CDN 本身可达（`gcore/testingcf.jsdelivr.net` 的 5.8 MB 运行时、`cdn.daoyuan.mayuworld.com` 的 workshop/term 模块都能 200），真正原因是运行时 import 后**在求值阶段抛错**——它要求 `injectPrompts` + `tavern_events.GENERATION_AFTER_COMMANDS`，宿主没有。

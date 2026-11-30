@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync('app/src/main/assets/tavern-bridge.js', 'utf8');
-function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
+function load(plugins = {}, recentToasts = [], parent = null, relay = false, worldbook = undefined, characterData = undefined, browser = {}) {
   const calls = [], listeners = new Map(), windowListeners = new Map();
   const document = {
     addEventListener(name, fn, options) { const list = listeners.get(name) || []; list.push({ fn, once: options?.once }); listeners.set(name, list); },
@@ -13,10 +13,10 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
     createElement() { return { style: {}, appendChild() {}, addEventListener() {}, setAttribute() {}, id: '' }; },
     documentElement: { appendChild() {} },
   };
-  const hostMethods = ['send', 'draft', 'regenerate', 'writeVariables', 'toast', 'injected', 'commands'];
+  const hostMethods = ['send', 'draft', 'regenerate', 'writeVariables', 'toast', 'injected', 'commands', 'previewWorkshop', 'selectGreeting'];
   if (relay) hostMethods.push('slash');
-  const context = { document, setTimeout: fn => fn(), CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
-    __MIO__: { plugins, recentToasts, variables: {}, messages: [{ message_id: 0, role: 'assistant', message: 'hello' }], user: 'Player', character: 'Mio', model: 'local-test' },
+  const context = { ...browser, document, setTimeout: fn => fn(), CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+    __MIO__: { characterData, worldbook, plugins, recentToasts, variables: {}, messages: [{ message_id: 0, role: 'assistant', message: 'hello' }], user: 'Player', character: 'Mio', model: 'local-test' },
     MioHost: Object.fromEntries(hostMethods.map(key => [key, value => calls.push([key, value])])),
     addEventListener(name, fn) { const list = windowListeners.get(name) || []; list.push(fn); windowListeners.set(name, list); },
     dispatchEvent(event) { for (const fn of windowListeners.get(event.type) || []) fn(event); },
@@ -26,8 +26,28 @@ function load(plugins = {}, recentToasts = [], parent = null, relay = false) {
   vm.createContext(context); vm.runInContext(source, context);
   return { w: context, calls };
 }
-(async () => {
+module.exports = { load };
+if (require.main === module) (async () => {
   const { w, calls } = load();
+  const opening = load();
+  opening.w.__MIO__.swipes = ['hello', 'first alternate', 'alternate'];
+  await opening.w.setChatMessage('alternate', 0, {swipe_id:2});
+  assert.deepEqual(opening.calls.at(-1), ['selectGreeting', 2]);
+  const bookHost = load({}, [], null, false, { entries: [{ id: 42, enabled: false, extensions: { display_index: 7 }, content: 'lore' }, { uid: 42, content: 'second' }, { uid: 0 }, {}] }).w;
+  const bookName = bookHost.getWorldbookNames()[0];
+  for (const api of [bookHost.SillyTavern, bookHost.SillyTavern.getContext()]) {
+    const book = await api.loadWorldInfo(bookName);
+    assert.deepEqual(Object.keys(book.entries), ['0', '1', '3', '42']);
+    assert.equal(book.entries[42].content, 'lore');
+    assert.equal(book.entries[1].content, 'second');
+    for (const [key, entry] of Object.entries(book.entries)) assert.equal(entry.uid, Number(key));
+    const disabled = bookHost._(book.entries).values().sortBy('displayIndex').value().filter(entry => entry.disable);
+    assert.equal(disabled[0].displayIndex, 7);
+    assert.equal(disabled[0].uid, 42);
+    book.entries[42].content = 'edited';
+  }
+  assert.equal(bookHost.getWorldbook(bookName).entries[0].content, 'lore');
+
   assert.equal(await w.triggerSlash('/setvar score=2 | /addvar score 3 | /incvar score | /decvar score | /getvar score'), '5');
   assert.equal(JSON.parse(calls.filter(x => x[0] === 'writeVariables').at(-1)[1]).score, 5);
   assert.equal(await w.triggerSlash('/if {{getvar::score}} >= 5 | /pass "yes | good" | /else | /pass no | /endif'), 'yes | good');

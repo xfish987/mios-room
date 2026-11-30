@@ -1,11 +1,40 @@
 package room.mios
 
 import org.junit.Assert.*
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 
 class PromptEngineTest {
     private val character = Character("c", "Mio", "书店店主")
     private val persona = Persona("p", "旅人", "一位旅行者")
+    @Test fun worldDepthUsesConfiguredMessageIdentity() {
+        val story = Story(characterId = character.id, title = "test", messages = listOf(
+            Message(role = "assistant", text = "old"), Message(role = "user", text = "new")))
+        for ((depth, role) in listOf(0 to "assistant", 1 to "user", 5 to "system")) {
+            val entry = WorldInfo.withPlacement(codec.parseToJsonElement("""{"constant":true,"content":"lore"}""").jsonObject,
+                "at_depth", depth, role)
+            val book = codec.parseToJsonElement("""{"entries":[$entry]}""").jsonObject
+            val turns = PromptEngine.build(character.copy(book = book), persona, defaultPreset(), story, Settings(), emptyList())
+            val history = turns.filter { it.content in listOf("old", "new", "lore") }
+            assertEquals(role, history.single { it.content == "lore" }.role)
+            assertEquals((2 - depth).coerceAtLeast(0), history.indexOfFirst { it.content == "lore" })
+        }
+    }
+    @Test fun activeGlobalBooksFollowEveryCharacterAndKeepIndependentBudgets() {
+        fun book(text: String, budget: Int = 100) = GlobalWorldBook(book = codec.parseToJsonElement(
+            """{"token_budget":$budget,"entries":[{"keys":["海"],"content":"$text"}]}"""
+        ).jsonObject)
+        val local = book("角色资料")
+        val books = listOf(local, book("共享甲"), book("共享乙"), book("关闭资料").copy(active = false), book("超过预算的资料", 1))
+        for (card in listOf(character.copy(book = local.book), Character(name = "第二位"))) {
+            val story = Story(characterId = card.id, title = "测试", messages = listOf(Message(role = "user", text = "海")))
+            val prompt = PromptEngine.build(card, persona, defaultPreset(), story, Settings(), emptyList(), globalBooks = books)
+                .joinToString { it.content }
+            assertTrue("共享甲" in prompt && "共享乙" in prompt)
+            assertEquals(1, Regex("角色资料").findAll(prompt).count())
+            assertFalse("关闭资料" in prompt || "超过预算的资料" in prompt)
+        }
+    }
     @Test fun exclusiveOptionsAreScopedToPresetAndStory() {
         val preset = defaultPreset()
         val story = Story(characterId = "c", title = "test")
@@ -36,6 +65,16 @@ class PromptEngineTest {
         assertEquals("assistant", preset.entries[1].role)
         assertEquals(3, preset.entries[1].depth)
     }
+    @Test fun thousandMessagesKeepTheNewestSuffixWithinTheBudget() {
+        val preset = Preset(entries = listOf(PromptEntry("chatHistory", marker = true), PromptEntry("userLastReply", marker = true)))
+        val messages = List(1000) { index ->
+            Message(role = if (index % 2 == 0) "assistant" else "user", text = index.toString().padStart(4, '0'))
+        }
+        val story = Story(characterId = "c", title = "t", messages = messages)
+        val result = PromptEngine.build(character, persona, preset, story, Settings(contextChars = 101), emptyList())
+        assertEquals(messages.takeLast(25).map { it.text }, result.map { it.content })
+    }
+
     @Test fun longHistoryIsTrimmedButLatestUserSurvives() {
         val preset = Preset(entries = listOf(PromptEntry("chatHistory", marker = true), PromptEntry("userLastReply", marker = true)))
         val story = Story(characterId = "c", title = "t", messages = listOf(Message("a", "user", "旧".repeat(200)), Message("b", "assistant", "答".repeat(200)), Message("c", "user", "最新")))

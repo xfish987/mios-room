@@ -47,4 +47,36 @@ class LongMemoryRunnerTest {
             assertTrue(recall.hits.any { it.content.contains("Mio") })
         } finally { runner.close(); server.shutdown() }
     }
+
+    @Test fun aFailedSegmentIsSkippedSoLaterSegmentsStillSummarize() = runBlocking {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val server = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start(InetAddress.getByName("127.0.0.1"), 0) }
+        val http = OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
+        val baseUrl = server.url("/v1").newBuilder().host("127.0.0.1").build().toString()
+        val config = Settings(baseUrl = baseUrl, model = "summary", memoryEnabled = true, embeddingUrl = server.url("/embeddings").newBuilder().host("127.0.0.1").build().toString(), dimensions = 2)
+        val message = Message(id = "m1", role = "user", text = "钥匙交给Mio保管", sequence = 1)
+        val source = LongMemory.source(message)
+        val segments = listOf(
+            MemorySegment(id = "seg1", storyId = "s", ordinal = 1, sources = listOf(source), sourceHash = "h1", rawText = "原文一", created = 1),
+            MemorySegment(id = "seg2", storyId = "s", ordinal = 2, sources = listOf(source), sourceHash = "h2", rawText = "原文二", created = 2),
+        )
+        var data = AppData(characters = listOf(Character(id = "c")),
+            stories = listOf(Story(id = "s", characterId = "c", title = "test", messages = listOf(message))), memorySegments = segments)
+        val runner = LongMemoryRunner({ data }, { transform -> data = transform(data) }, { config }, { if (it == "embedding") "" else "mock-secret" }, { false }, AiClient(http), AiClient(http))
+        try {
+            server.enqueue(MockResponse().setResponseCode(429).setBody("secret-provider-error"))
+            server.enqueue(MockResponse().setBody("""{"choices":[{"finish_reason":"stop","message":{"content":"{\"title\":\"钥匙\",\"summary\":\"钥匙由Mio保管\"}"}}]}"""))
+            runner.organize("s")
+            val failed = data.memorySegments.first { it.id == "seg1" }
+            assertEquals("error", failed.status)
+            assertEquals(1, failed.attempts)
+            assertTrue(failed.error.contains("已跳过"))
+            assertEquals("complete", data.memorySegments.first { it.id == "seg2" }.status)
+            assertTrue(data.memories.any { it.kind == "summary" && it.content.contains("Mio") })
+            // The failed segment is attempted once per run, not hammered while the queue moves on.
+            assertEquals(2, server.requestCount)
+        } finally { runner.close(); server.shutdown() }
+    }
 }

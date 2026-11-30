@@ -5,14 +5,22 @@ import android.util.Base64
 import kotlinx.serialization.json.JsonObject
 
 /** Cards shipped with the app as the first male-oriented library. Seeded once, never restored after deletion. */
-const val BUNDLED_CARDS_VERSION = 2
+const val BUNDLED_CARDS_VERSION = 3
 const val MALE_ORIENTED_TAG = "男性向"
 
-private data class BundledCardSpec(val id: String, val jsonAsset: String, val avatarAsset: String)
+private data class BundledCardSpec(val id: String, val jsonAsset: String, val avatarAsset: String?, val tag: String = MALE_ORIENTED_TAG, val since: Int = 1)
 
 private val bundledCardSpecs = listOf(
     BundledCardSpec("card-magical-girl-3-3-5", "cards/v3.3.5.json", "cards/v3.3.5-avatar.jpg"),
     BundledCardSpec("card-daoyuan-5-5-7", "cards/v5.5.7.json", "cards/v5.5.7-avatar.jpg"),
+    BundledCardSpec("card-f-2", "cards/f-2.json", "cards/f-2.jpg", "女性向", 3),
+    BundledCardSpec("card-f-b7eccf9aee0acf35", "cards/f-b7eccf9aee0acf35.json", null, "女性向", 3),
+    BundledCardSpec("card-f-fb86e17323624033aaf8c4d84cffbc06", "cards/f-fb86e17323624033aaf8c4d84cffbc06.json", "cards/f-fb86e17323624033aaf8c4d84cffbc06.jpg", "女性向", 3),
+    BundledCardSpec("card-m-5125d3872fa3f358", "cards/m-5125d3872fa3f358.json", "cards/m-5125d3872fa3f358.jpg", "男性向", 3),
+    BundledCardSpec("card-m-5481b91c7a0d4afe897030de2374643e", "cards/m-5481b91c7a0d4afe897030de2374643e.json", "cards/m-5481b91c7a0d4afe897030de2374643e.jpg", "男性向", 3),
+    BundledCardSpec("card-m-6284aea670366237", "cards/m-6284aea670366237.json", "cards/m-6284aea670366237.jpg", "男性向", 3),
+    BundledCardSpec("card-m-Build_", "cards/m-Build_.json", "cards/m-Build_.jpg", "男性向", 3),
+    BundledCardSpec("card-m-v0.4", "cards/m-v0.4.json", "cards/m-v0.4.jpg", "男性向", 3),
 )
 
 /**
@@ -23,11 +31,11 @@ private val bundledCardSpecs = listOf(
 fun Context.bundledCards(): List<Character> = bundledCardSpecs.mapNotNull { spec ->
     runCatching {
         val raw = assets.open(spec.jsonAsset).bufferedReader().use { it.readText() }
-        val avatar = assets.open(spec.avatarAsset).use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        val avatar = spec.avatarAsset?.let { assets.open(it).use { stream -> Base64.encodeToString(stream.readBytes(), Base64.NO_WRAP) } }.orEmpty()
         val card = CharacterCards.read(raw.toByteArray(Charsets.UTF_8))
         card.copy(
             id = spec.id,
-            tags = (card.tags + MALE_ORIENTED_TAG).distinct(),
+            tags = (card.tags + spec.tag).distinct(),
             avatarPng = avatar,
             cardData = JsonObject(emptyMap()),
             chatCharacter = false,
@@ -38,15 +46,14 @@ fun Context.bundledCards(): List<Character> = bundledCardSpecs.mapNotNull { spec
 /** Seed the initial library once. Existing cards with the same name are never duplicated. */
 fun AppData.withBundledCards(cards: List<Character>): AppData {
     if (bundledCardsVersion >= BUNDLED_CARDS_VERSION) return this
-    val additions = (if (bundledCardsVersion == 0) cards else emptyList()).filter { card -> characters.none { it.id == card.id || it.name == card.name } }
-        .map { card -> card.copy(tags = (card.tags + MALE_ORIENTED_TAG).distinct()) }
+    val additions = cards.filter { card -> bundledCardSpecs.any { it.id == card.id && it.since > bundledCardsVersion } || bundledCardsVersion == 0 }.filter { card -> characters.none { it.id == card.id || it.name == card.name } }
     return copy(
         characters = characters.map { existing ->
             val bundled = cards.firstOrNull { it.id == existing.id }
             if (existing.tavernHelperScripts.isEmpty() && bundled != null) existing.copy(tavernHelperScripts = bundled.tavernHelperScripts) else existing
         } + additions,
         characterOrder = characterOrder + additions.map { it.id },
-        characterTags = (characterTags + MALE_ORIENTED_TAG).distinct(),
+        characterTags = (characterTags + listOf(MALE_ORIENTED_TAG, "女性向")).distinct(),
         bundledCardsVersion = BUNDLED_CARDS_VERSION,
     )
 }

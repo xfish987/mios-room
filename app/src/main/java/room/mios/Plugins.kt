@@ -7,26 +7,39 @@ data class PluginManifest(
     val capabilities: List<String>, val defaultEnabled: Boolean = true,
 )
 
+const val MEMORY_PLUGIN_NAME = "龙血玄黄·数据库"
+
 object PluginManifests {
     val builtIns = listOf(
         PluginManifest("tavern-helper", "Tavern Helper 兼容宿主", "1.0.0", "运行角色卡自带的模块脚本，提供常用卡片接口。", listOf("card-scripts")),
+        PluginManifest("shujuku", MEMORY_PLUGIN_NAME, "本地版 1", "在存档中维护人物、关系与剧情。发送时按相关性召回，总结与向量共用记忆模型设置。", listOf("本地记忆表"), defaultEnabled = false),
+        PluginManifest("twintail", "双马尾插件", "5.0.14 · 本地适配", "仅用于 Gemini 聊天生成。达到输出上限或正常结束时仍有未闭合的 Markdown 代码块，最多追加一次续写请求，合并为同一条回复。", listOf("截断恢复"), defaultEnabled = false),
+        PluginManifest("prompt-template", "Prompt Template/提示词模板", "本地版 1", "生成前解析当前角色世界书的 EJS 条件、变量与条目引用，支持道渊的区域切换。", listOf("本地世界书模板")),
         PluginManifest("mvu", "MVU 变量引擎", "1.0.0", "解析回复中的变量更新，将面板变量保存在当前会话。", listOf("variables")),
         PluginManifest("stscript", "STscript 解释器", "1.0.0", "执行常用斜杠命令、变量与管线；不支持完整酒馆语言。", listOf("slash-commands")),
         PluginManifest("remote-assets", "远程素材与模块", "1.0.0", "允许消息页加载 HTTPS 图片、字体、CDN 与模块。", listOf("network")),
     )
 
-    fun enabled(settings: Settings, id: String): Boolean =
-        builtIns.firstOrNull { it.id == id }?.let { settings.pluginStates[id] ?: it.defaultEnabled } ?: false
+    fun enabled(settings: Settings, id: String, story: Story? = null): Boolean =
+        if (id == "shujuku") story?.memoryEnabled ?: settings.memoryEnabled else builtIns.firstOrNull { it.id == id }?.let { settings.pluginStates[id] ?: it.defaultEnabled } ?: false
+
+    private fun enabledScripts(nodes: List<JsonObject>): List<JsonObject> = buildList {
+        for (node in nodes) {
+            if (!node.bool("enabled", true)) continue
+            when (node.str("type")) {
+                "script" -> add(node)
+                "folder" -> addAll(enabledScripts((node["scripts"] as? JsonArray ?: node["children"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()))
+            }
+        }
+    }
 
     fun cardScripts(character: Character, settings: Settings): List<String> =
-        if (!enabled(settings, "tavern-helper")) emptyList() else character.tavernHelperScripts
-            .filter { it.str("type") == "script" && it.bool("enabled", true) }
+        if (!enabled(settings, "tavern-helper")) emptyList() else enabledScripts(character.tavernHelperScripts)
             .map { it.str("content") }.filter(String::isNotBlank)
 
     /** Public script-tree shape used by Tavern Helper tools; content stays local to the session. */
     fun cardScriptTrees(character: Character, settings: Settings): List<JsonObject> =
-        if (!enabled(settings, "tavern-helper")) emptyList() else character.tavernHelperScripts
-            .filter { it.str("type") == "script" && it.bool("enabled", true) }
+        if (!enabled(settings, "tavern-helper")) emptyList() else enabledScripts(character.tavernHelperScripts)
             .mapIndexed { index, script ->
                 buildJsonObject {
                     put("id", script.str("id").ifBlank { "card-script-$index" })

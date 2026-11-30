@@ -32,18 +32,21 @@ class LongMemoryRunner(
         paused = false
         archive(storyId, force)
         if (retry) update { data -> val a = data.stories.find { it.id == storyId }?.let { archiveId(it) }; data.copy(memorySegments = data.memorySegments.map { if ((a != null && it.archiveId.ifBlank { it.storyId } == a) && it.status in setOf("error", "pending")) it.copy(status = "pending", attempts = 0, nextRetry = 0, error = "") else it }) }
+        // A segment that failed in this run is skipped for the rest of the run: the queue keeps moving
+        // through the later segments, and the failed one waits for its own retry later.
+        val skipped = mutableSetOf<String>()
         while (!paused && !chatBusy()) {
             val data = read(); val story = data.stories.find { it.id == storyId } ?: break
             val config = settings()
             if (!(story.memoryEnabled ?: config.memoryEnabled)) break
-            val archive = archiveId(story)
-            val segment = data.memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archive && it.status in setOf("pending", "error") && it.attempts < 5 && it.nextRetry <= System.currentTimeMillis() }.minByOrNull { it.created } ?: break
-            val summaryConfig = if (config.summaryUseChatModel) config else config.copy(baseUrl = config.summaryUrl, model = config.summaryModel)
-            val key = secret(if (config.summaryUseChatModel) "channel_${config.activeChannelId}" else "summary")
-            if (key.isBlank() || summaryConfig.model.isBlank()) {
+            val segment = data.characterSegments(story).filter { it.status in setOf("pending", "error") && it.attempts < 5 && it.nextRetry <= System.currentTimeMillis() && it.id !in skipped }.minByOrNull { it.created } ?: break
+            val route = config.summaryRoute()
+            val key = secret(route.keyName)
+            if (key.isBlank() || route.model.isBlank()) {
                 update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "running") it.copy(error = "未配置总结模型或密钥，原文已保留") else it }) }
                 break
             }
+            val summaryConfig = config.copy(baseUrl = route.baseUrl, model = route.model)
             update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "stale") it.copy(status = "running", attempts = it.attempts + 1, error = "") else it }) }
             try {
                 val result = jobsApi.summarize(summaryConfig, key, segment.rawText)
@@ -51,12 +54,12 @@ class LongMemoryRunner(
                 withContext(Dispatchers.Default) { update { LongMemory.applySummary(it, segment.id, result) } }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                if (!paused) skipped += segment.id
                 update { current -> current.copy(memorySegments = current.memorySegments.map {
                     if (it.id != segment.id || it.status == "stale") it
                     else if (paused) it.copy(status = "pending", attempts = (it.attempts - 1).coerceAtLeast(0), error = "已暂停，原文已保留", nextRetry = 0)
-                    else it.copy(status = "error", error = "总结失败或格式未通过校验，原文已保留；请检查模型配置后重试。", nextRetry = System.currentTimeMillis() + minOf(60000L, 2000L * (1L shl (it.attempts - 1).coerceIn(0, 5))))
+                    else it.copy(status = "error", error = "总结失败或格式未通过校验，原文已保留；本次已跳过，稍后重试。", nextRetry = System.currentTimeMillis() + minOf(60000L, 2000L * (1L shl (it.attempts - 1).coerceIn(0, 5))))
                 }) }
-                break
             }
         }
         if (!paused && !chatBusy()) index(storyId)
@@ -68,14 +71,14 @@ class LongMemoryRunner(
             if (!(story.memoryEnabled ?: config.memoryEnabled)) return
             val key = secret("embedding")
             if (key.isBlank()) return
-            val candidates = data.memories.filter { it.storyId == storyId && it.valid && !it.disabled && LongMemory.validSources(story, it.sources) && (it.fingerprint != config.fingerprint() || it.vector.isEmpty() || it.vectorHash != LongMemory.contentHash(it)) }.take(3)
+            val candidates = data.characterMemories(story).filter { it.valid && !it.disabled && (data.retainedInArchive(it) || data.validArchiveSources(it.sources)) && (it.fingerprint != config.fingerprint() || it.vector.isEmpty() || it.vectorHash != LongMemory.contentHash(it)) }.take(3)
             if (candidates.isEmpty()) return
             val vectors = jobsApi.embeddings(config, key, candidates.map { it.title + "\n" + it.content })
             if (paused || settings().fingerprint() != config.fingerprint()) return
             update { current -> current.copy(memories = current.memories.map { memory ->
                 val index = candidates.indexOfFirst { it.id == memory.id }
                 val currentStory = current.stories.find { it.id == storyId }
-                if (index >= 0 && currentStory != null && memory.valid && !memory.disabled && LongMemory.validSources(currentStory, memory.sources) && LongMemory.contentHash(memory) == LongMemory.contentHash(candidates[index])) memory.copy(vector = vectors[index], fingerprint = config.fingerprint(), vectorHash = LongMemory.contentHash(memory)) else memory
+                if (index >= 0 && currentStory != null && memory.archiveId.ifBlank { memory.storyId } == archiveId(currentStory) && memory.valid && !memory.disabled && (current.retainedInArchive(memory) || current.validArchiveSources(memory.sources)) && LongMemory.contentHash(memory) == LongMemory.contentHash(candidates[index])) memory.copy(vector = vectors[index], fingerprint = config.fingerprint(), vectorHash = LongMemory.contentHash(memory)) else memory
             }) }
         }
     }
@@ -87,7 +90,7 @@ class LongMemoryRunner(
         val cacheKey = LongMemory.hash(storyId + config.fingerprint() + query.takeLast(1800))
         var vector = synchronized(queryCache) { queryCache[cacheKey] }.orEmpty()
         var mode = if (vector.isNotEmpty()) "hybrid-cache" else "keyword"
-        val hasVectors = data.memories.any { it.storyId == storyId && it.valid && !it.disabled && it.fingerprint == config.fingerprint() && it.vector.isNotEmpty() }
+        val hasVectors = data.characterMemories(story).any { it.valid && !it.disabled && it.fingerprint == config.fingerprint() && it.vector.isNotEmpty() }
         if (vector.isEmpty() && hasVectors && secret("embedding").isNotBlank()) {
             try {
                 vector = queryApi.embedding(config, secret("embedding"), query.takeLast(1800), forQuery = true)

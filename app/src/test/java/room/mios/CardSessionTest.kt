@@ -12,6 +12,15 @@ class CardSessionTest {
         Message(id = "m2", role = "user", text = "question", status = "complete"),
     ))
 
+    @Test fun worldbookReadPreservesSparseAndDuplicateUidEntries() {
+        val book = Json.parseToJsonElement("""{"entries":[{"uid":42},{"uid":42,"content":"second"},{"uid":0},{}]}""").jsonObject
+        val result = Json.parseToJsonElement(TavernBridge.worldbookJson(character.copy(book = book)))
+        val entries = result.jsonObject.getValue("entries").jsonObject
+        assertEquals(setOf("42", "1", "0", "3"), entries.keys)
+        assertEquals("second", entries.getValue("1").jsonObject.getValue("content").jsonPrimitive.content)
+        entries.forEach { (key, value) -> assertEquals(key.toInt(), value.jsonObject.getValue("uid").jsonPrimitive.int) }
+    }
+
     @Test fun eventsAreAnnouncedOnceAndStreamingFinishesAsReceived() {
         val states = CardSession.states(story.messages)
         assertEquals(listOf(CardSession.SessionEvent("received", 2)), CardSession.events(states, story.messages + Message(id = "m3", role = "assistant", text = "answer")))
@@ -46,6 +55,7 @@ class CardSessionTest {
         val card = character.copy(tavernHelperScripts = scripts)
         val json = codec.parseToJsonElement(TavernBridge.sessionJson(story, card, null, Settings(), 1)).jsonObject
         assertEquals(listOf("引擎已挂载"), json["recentToasts"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(card.id, json.getValue("characterData").jsonObject.getValue("avatar").jsonPrimitive.content)
         assertEquals("Zod", json["tavernScripts"]!!.jsonArray[0].jsonObject["name"]!!.jsonPrimitive.content)
         assertFalse(TavernBridge.json(story, story.messages[1], card, null).contains("tavernScripts"))
         ToastLedger.endEntry(token)
@@ -97,7 +107,7 @@ class CardSessionTest {
 
     @Test fun injectionCollectorDeliversAndTimesOut() = kotlinx.coroutines.runBlocking {
         val injections = CardSession.GenerationInjections()
-        val delivered = injections.collect { injections.deliver(listOf(InjectedTurn(0, "system", "一次"))) }
+        val delivered = injections.collect { id -> injections.deliver("expired", emptyList()); injections.deliver(id, listOf(InjectedTurn(0, "system", "一次"))) }
         assertEquals(listOf(InjectedTurn(0, "system", "一次")), delivered)
         assertTrue(injections.collect(null).isEmpty())
     }

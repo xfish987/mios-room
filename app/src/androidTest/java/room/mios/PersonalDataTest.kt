@@ -27,20 +27,30 @@ class PersonalDataTest {
             val persona = Persona(id = "qa-backup-persona", name = "我", avatarPng = userImage)
             val story = Story(id = "qa-backup-story", characterId = character.id, title = "备份验收", personaId = persona.id, draft = "未发送草稿", messages = listOf(Message(id = "qa-backup-msg", role = "user", text = "周三去旧书店。", sequence = 1)))
             val value = LongMemory.archive(original.copy(characters = original.characters + character, personas = original.personas + persona, stories = original.stories + story, avatarLibrary = original.avatarLibrary + listOf(charImage, userImage)), story.id, Settings(), true)
-            store.update { value }
-            val config = oldSettings.copy(readingFonts = oldSettings.readingFonts + ReadingFont("qa-backup-font", "测试宋体", fontName), homeHero = HomeHeroPreferences(title = "我的横幅", background = charImage))
+            val retired = story.copy(id = "qa-retired")
+            val archived = LongMemory.favorite(value.copy(stories = value.stories + retired), retired.id, retired.messages.single(), "旧书店").withoutConversation(retired.id)
+            store.update { archived }
+            val config = oldSettings.copy(pluginStates = mapOf("twintail" to true, "prompt-template" to false), readingFonts = oldSettings.readingFonts + ReadingFont("qa-backup-font", "测试宋体", fontName), homeHero = HomeHeroPreferences(title = "我的横幅", background = charImage))
             store.saveSettings(config)
             val archive = File(context.cacheDir, "qa-backup.zip")
-            archive.outputStream().use { store.exportBackup(it) }
+            val origin = PortableBackup.readerOrigin(story.messages.single().id)
+            val panel = mapOf(origin to mapOf("panel" to "仙界"))
+            PortableBackup.restore(context, panel)
+            archive.outputStream().use { store.exportBackup(it, "test-password") }
+            PortableBackup.restore(context, mapOf(origin to emptyMap()))
             val decoded = archive.inputStream().use { BackupArchive.read(it, context.cacheDir) }
-            store.update { original }; store.saveSettings(oldSettings)
+            store.update { AppData() }; store.saveSettings(Settings())
+            store.setSecret("qa-backup", "")
             fontFile.delete()
-            try { store.restoreBackup(decoded) } finally { decoded.close(); archive.delete() }
+            try { store.restoreBackup(decoded, "test-password") } finally { decoded.close(); archive.delete() }
             val restored = store.data.first(); val restoredConfig = store.settings.first()
             assertEquals(value.characters, restored.characters)
             assertEquals(value.personas, restored.personas)
             assertEquals(value.stories, restored.stories)
-            assertEquals(value.memories, restored.memories)
+            assertEquals(archived.memories, restored.memories)
+            assertEquals(archived.memoryArchives, restored.memoryArchives)
+            assertEquals(archived.presets, restored.presets)
+            assertEquals(config.copy(readingFonts = restoredConfig.readingFonts), restoredConfig)
             assertEquals(value.memorySegments, restored.memorySegments)
             assertEquals(value.avatarLibrary, restored.avatarLibrary)
             assertEquals(config.homeHero, restoredConfig.homeHero)
@@ -49,6 +59,7 @@ class PersonalDataTest {
             assertTrue(File(context.filesDir, "reading-fonts/${restoredFont.fileName}").exists())
             assertNotNull(android.graphics.Typeface.createFromFile(File(context.filesDir, "reading-fonts/${restoredFont.fileName}")))
             assertEquals(testKey, store.secret("qa-backup"))
+            assertEquals(panel[origin], PortableBackup.snapshot(context, setOf(origin))[origin])
             val oldJson = kotlinx.serialization.json.Json.encodeToString(AppData.serializer(), original)
             val legacy = BackupArchive.read(oldJson.byteInputStream(), context.cacheDir)
             try { store.restoreBackup(legacy) } finally { legacy.close() }

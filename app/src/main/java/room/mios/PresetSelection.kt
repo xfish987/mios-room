@@ -30,3 +30,18 @@ fun AppData.syncedStoryMode(story: Story): Story {
     } else story
     return migrated.withPresetMode()
 }
+
+fun AppData.applyRememberedPreset(story: Story, selected: String = lastPresetId): Story {
+    val target = presets.find { it.id == selected } ?: return story
+    val previous = presets.find { it.id == story.presetId } ?: presets.first()
+    val options = story.options + rememberedOptions
+    val next = story.copy(presetId = target.id, options = options).withPresetMode()
+    val chatChoice = rememberedOptions[target.id]?.get(MEOWSSIAH_CHAT_ID)
+    val configured = if (story.mode == "chat" && target.id == BUNDLED_MEOWSSIAH_ID && chatChoice != null)
+        next.copy(options = next.options + (target.id to (next.options[target.id].orEmpty() + (MEOWSSIAH_CHAT_ID to chatChoice))))
+    else next
+    val oldChat = PromptEngine.chatMode(previous, story)
+    return configured.copy(messages = story.messages.map { message ->
+        if (message.displayPresetId.isEmpty()) message.copy(displayPresetId = previous.id, displayChatMode = oldChat) else message
+    })
+}

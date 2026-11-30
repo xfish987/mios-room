@@ -3,6 +3,18 @@ package room.mios
 import kotlinx.serialization.json.*
 import java.util.regex.Pattern
 
+private val displayToken = Regex("""\{\{\s*(user|char|persona|personality|scenario|description)\s*\}\}""", RegexOption.IGNORE_CASE)
+internal fun displayNames(text: String, character: Character, persona: Persona?): String = displayToken.replace(text) {
+    when (it.groupValues[1].lowercase()) {
+        "user" -> persona?.name ?: "我"
+        "char" -> character.name
+        "persona" -> persona?.description.orEmpty()
+        "personality" -> character.personality
+        "scenario" -> character.scenario
+        else -> character.description
+    }
+}
+
 class TavernMacros(private val values: Map<String, String>, private val variables: MutableMap<String, String> = mutableMapOf()) {
     fun expand(input: String, level: Int = 0): String {
         require(level < 30) { "宏嵌套过深" }
@@ -39,15 +51,21 @@ class TavernMacros(private val values: Map<String, String>, private val variable
 }
 
 object TavernRegex {
+    private val patterns = object : LinkedHashMap<String, Pair<Pattern, Boolean>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Pattern, Boolean>>?) = size > 128
+    }
     fun pattern(rule: JsonObject): Pair<Pattern, Boolean> {
         val source = rule.str("findRegex")
+        synchronized(patterns) { patterns[source]?.let { return it } }
         require(source.isNotBlank()) { "正则不能为空" }
         val end = if (source.startsWith('/')) source.lastIndexOf('/') else -1
         val flags = if (end > 0) source.substring(end + 1) else ""
         require(flags.all { it in "gimsu" }) { "不支持的正则标记：$flags" }
         val body = if (end > 0) source.substring(1, end) else source
         val options = (if ('i' in flags) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0) or (if ('m' in flags) Pattern.MULTILINE else 0) or (if ('s' in flags) Pattern.DOTALL else 0)
-        return Pattern.compile(body, options) to ('g' in flags)
+        val compiled = Pattern.compile(body, options) to ('g' in flags)
+        synchronized(patterns) { patterns[source] = compiled }
+        return compiled
     }
     fun error(rule: JsonObject): String? = runCatching { pattern(rule) }.exceptionOrNull()?.let { "正则无法编译，请修改表达式" }
     fun apply(text: String, scripts: List<JsonObject>, placement: Int, display: Boolean, depth: Int = 0, edited: Boolean = false, macros: TavernMacros? = null): String {
@@ -83,13 +101,34 @@ object TavernRegex {
 }
 
 object WorldInfo {
+    private fun extensions(entry: JsonObject) = entry["extensions"] as? JsonObject ?: JsonObject(emptyMap())
+    fun position(entry: JsonObject): String = when (val pos = extensions(entry).str("position", entry.str("position", "before_char"))) {
+        "0" -> "before_char"
+        "1" -> "after_char"
+        "4" -> "at_depth"
+        else -> pos
+    }
+    fun depth(entry: JsonObject) = extensions(entry).num("depth", entry.num("depth", 4)).coerceAtLeast(0)
+    fun role(entry: JsonObject) = when (extensions(entry).str("role", entry.str("role"))) {
+        "1", "user" -> "user"
+        "2", "assistant" -> "assistant"
+        else -> "system"
+    }
+    fun withPlacement(entry: JsonObject, position: String, depth: Int, role: String): JsonObject {
+        val code = when (position) { "after_char" -> 1; "at_depth" -> 4; else -> 0 }
+        val roleCode = listOf("system", "user", "assistant").indexOf(role)
+        return entry.changed("position" to JsonPrimitive(if (code == 1) "after_char" else "before_char"),
+            "extensions" to extensions(entry).changed("position" to JsonPrimitive(code),
+                "depth" to JsonPrimitive(depth), "role" to JsonPrimitive(roleCode)))
+    }
     fun entries(book: JsonObject) = when (val entries = book["entries"]) { is JsonArray -> entries.map { it.jsonObject }; is JsonObject -> entries.values.map { it.jsonObject }; else -> emptyList() }
-    fun activated(c: Character, story: Story): List<JsonObject> {
-        val entries = entries(c.book).filter { it.bool("enabled", !it.bool("disable")) }.sortedBy { it.num("insertion_order", it.num("order", 100)) }
-        val depth = c.book.num("scan_depth", 2).coerceIn(1, 100)
+    fun activated(c: Character, story: Story) = activated(c.book, story)
+    fun activated(book: JsonObject, story: Story): List<JsonObject> {
+        val entries = entries(book).filter { it.bool("enabled", !it.bool("disable")) }.sortedBy { it.num("insertion_order", it.num("order", 100)) }
+        val depth = book.num("scan_depth", 2).coerceIn(1, 100)
         var haystack = story.messages.takeLast(depth).joinToString("\n") { it.text }
         val selected = linkedMapOf<Int, JsonObject>()
-        repeat(if (c.book.bool("recursive_scanning")) entries.size.coerceAtMost(20) else 1) {
+        repeat(if (book.bool("recursive_scanning")) entries.size.coerceAtMost(20) else 1) {
             entries.forEachIndexed { index, e ->
                 if (index in selected) return@forEachIndexed
                 val ext = e["extensions"] as? JsonObject ?: JsonObject(emptyMap())
@@ -104,6 +143,6 @@ object WorldInfo {
             haystack += "\n" + selected.values.joinToString("\n") { it.str("content") }
         }
         var size = 0
-        return selected.values.filter { size += it.str("content").length; size <= c.book.num("token_budget", 2048).coerceAtLeast(1) * 4 }
+        return selected.values.filter { size += it.str("content").length; size <= book.num("token_budget", 2048).coerceAtLeast(1) * 4 }
     }
 }

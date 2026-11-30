@@ -5,7 +5,7 @@
   var sessionParent;
   try { if (window.parent !== window && window.parent.__MIO_SESSION__) sessionParent = window.parent; } catch (_) {}
   if (sessionParent) {
-    var sharedNames = ["getChatMessages", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "setVariables", "insertOrAssignVariables", "deleteVariable", "Mvu", "MioMvu", "toastr", "triggerSlash", "_", "lodash", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "formatAsTavernRegexedString", "getModel", "sendMessage", "SillyTavern", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "getScriptId", "getvar", "setvar", "eventEmit", "eventRemoveListener", "getCurrentChatId", "getOneCharacter", "getRequestHeaders", "getScriptTrees", "replaceScriptTrees", "getExtensionPrompt", "setExtensionPrompt", "injectPrompts", "uninjectPrompts", "tavern_events", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
+    var sharedNames = ["getChatMessages", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "setVariables", "insertOrAssignVariables", "deleteVariable", "Mvu", "MioMvu", "toastr", "triggerSlash", "_", "lodash", "substitudeMacros", "getLastMessageId", "getCharacter", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "deleteWorldbook", "getLorebookEntries", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "formatAsTavernRegexedString", "getModel", "sendMessage", "SillyTavern", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "getScriptId", "getvar", "setvar", "eventEmit", "eventRemoveListener", "getCurrentChatId", "getOneCharacter", "getRequestHeaders", "getScriptTrees", "replaceScriptTrees", "getExtensionPrompt", "setExtensionPrompt", "injectPrompts", "uninjectPrompts", "tavern_events", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
     sharedNames.forEach(function (name) {
       Object.defineProperty(window, name, { configurable: true, get: function () { return sessionParent[name]; }, set: function (value) { sessionParent[name] = value; } });
     });
@@ -44,7 +44,7 @@
   function enabled(id) { return !D.plugins || D.plugins[id] !== false; }
   var messages = Array.isArray(D.messages) ? D.messages : [];
   var variables = enabled("mvu") && D.variables && typeof D.variables === "object" ? D.variables : {};
-  var worldbooks = {};
+  var worldbooks = Object.create(null);
   if (D.worldbook && typeof D.worldbook === "object") worldbooks["当前世界书"] = D.worldbook;
   var currentWorldbook = Object.keys(worldbooks)[0] || "";
   var currentId = typeof D.messageIndex === "number" ? D.messageIndex : 0;
@@ -192,7 +192,7 @@
     return out;
   }
   scriptTrees = scriptTrees.map(normalizeTree).filter(Boolean);
-  window.getScriptTrees = function () { return clone(scriptTrees); };
+  window.getScriptTrees = function (scope) { return scope && ["global", "preset"].includes(scope.type) ? [] : clone(scriptTrees); };
   window.getScriptTree = function (id) { return clone(scriptTrees.find(function (tree) { return tree.id === id; }) || null); };
   window.replaceScriptTrees = function (trees) {
     if (!Array.isArray(trees)) throw new TypeError("replaceScriptTrees 需要脚本数组");
@@ -320,8 +320,17 @@
   // Explicitly page-local: the native bridge intentionally has no chat-edit/delete method.
   function localEdit() { window.toastr.warning("消息修改仅在当前页面生效，不会改写会话历史"); }
   function reindex() { messages.forEach(function (m, i) { m.message_id = i; }); currentId = Math.min(currentId, Math.max(0, messages.length - 1)); }
-  window.setChatMessage = function (patch, id) {
+  window.setChatMessage = function (patch, id, options) {
     var item = messages[indexes(id)[0]]; if (!item) throw new Error("消息不存在");
+    if (typeof patch === "string") {
+      var swipe = options && options.swipe_id;
+      if (item.message_id === 0 && messages.length === 1 && Number.isInteger(swipe) && D.swipes && D.swipes[swipe] === patch) {
+        host("selectGreeting", swipe);
+        item.message = patch;
+        return Promise.resolve(wrap(item));
+      }
+      patch = {message: patch};
+    }
     ["message", "name", "role", "is_hidden"].forEach(function (key) { if (patch[key] !== undefined) item[key] = clone(patch[key]); });
     localEdit(); return Promise.resolve(wrap(item));
   };
@@ -421,6 +430,7 @@
   function lodash(value) {
     function chain(list) {
       return {
+        values: function () { return chain(list.slice()); },
         value: function () { return list; },
         sortBy: function (fn) { return chain(list.slice().sort(function (a, b) { var x = typeof fn === "function" ? fn(a) : at(a, fn), y = typeof fn === "function" ? fn(b) : at(b, fn); return x < y ? -1 : x > y ? 1 : 0; })); },
         map: function (fn) { return chain(list.map(fn)); },
@@ -431,7 +441,7 @@
         forEach: function (fn) { list.forEach(fn); return chain(list); }
       };
     }
-    return chain(Array.isArray(value) ? value.slice() : []);
+    return chain(value && typeof value === "object" ? Object.values(value) : []);
   }
   function deepEqual(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch (_) { return a === b; } }
   Object.assign(lodash, {
@@ -538,7 +548,7 @@
     data.scenario = data.scenario || "";
     data.first_mes = data.first_mes || "";
     data.mes_example = data.mes_example || "";
-    data.avatar = data.avatar || "none";
+    data.avatar = data.avatar || currentCharacterId();
     data.data = data.data && typeof data.data === "object" ? data.data : {};
     return data;
   }
@@ -558,7 +568,7 @@
   function charactersList() {
     if (!sharedCharacters) {
       var list = [characterObject()];
-      list[currentCharacterId()] = list[0];
+      if (currentCharacterId() !== "0") Object.defineProperty(list, currentCharacterId(), { value: list[0], configurable: true });
       sharedCharacters = list;
     }
     return sharedCharacters;
@@ -653,21 +663,20 @@
   };
   // Native starts a generation by asking the host to run its pre-generation hooks, then reads
   // the injections the hooks published. The reply travels back through MioHost.injected.
-  window.__mioGenerationStarted = function () {
+  window.__mioGenerationStarted = function (requestId) {
     var args = ["normal", {}, false];
     emit(window.tavern_events.GENERATION_STARTED, { __mioEventArgs: true, args: args });
     emit(window.tavern_events.GENERATION_AFTER_COMMANDS, { __mioEventArgs: true, args: args });
     setTimeout(function () {
-      host("injected", JSON.stringify({ prompts: collectedPrompts(true) }));
+      host("injected", JSON.stringify({ requestId: requestId, prompts: collectedPrompts(true) }));
     }, 0);
     return true;
   };
   function finishGeneration(name) {
     emit(name, { __mioEventArgs: true, args: ["normal", {}, false] });
-    collectedPrompts(true);
   }
-  window.__mioGenerationEnded = function () { finishGeneration(window.tavern_events.GENERATION_ENDED); host("injected", JSON.stringify({ prompts: [] })); return true; };
-  window.__mioGenerationStopped = function () { finishGeneration(window.tavern_events.GENERATION_STOPPED); host("injected", JSON.stringify({ prompts: [] })); return true; };
+  window.__mioGenerationEnded = function () { finishGeneration(window.tavern_events.GENERATION_ENDED); return true; };
+  window.__mioGenerationStopped = function () { finishGeneration(window.tavern_events.GENERATION_STOPPED); return true; };
   // STscript script buttons are a Tavern-side UI affordance; keep them page-local.
   var scriptButtons = [];
   window.getScriptButtons = function () { return clone(scriptButtons); };
@@ -698,8 +707,8 @@
       getScriptTrees: window.getScriptTrees, replaceScriptTrees: window.replaceScriptTrees,
       selectCharacterById: function () { return Promise.resolve(); },
       reloadCurrentChat: function () { return Promise.resolve(); },
-      saveWorldInfo: function () { return Promise.resolve({}); },
-      loadWorldInfo: function () { return Promise.resolve({}); },
+      saveWorldInfo: function (name, book) { return window.SillyTavern.saveWorldInfo(name, book); },
+      loadWorldInfo: function (name) { return window.SillyTavern.loadWorldInfo(name); },
       reloadWorldInfoEditor: function () { return Promise.resolve(); },
       updateWorldInfoList: function () { return Promise.resolve(); },
       saveSettingsDebounced: function () {},
@@ -723,7 +732,34 @@
   window.SillyTavern.getCurrentLocale = function () { return "zh-CN"; };
   window.SillyTavern.getChatCompletionModel = function () { return D.model || ""; };
   window.SillyTavern.chatCompletionSettings = {};
-  window.SillyTavern.loadWorldInfo = function (name) { return Promise.resolve(clone(worldbooks[name] || worldbooks[currentWorldbook] || D.worldbook || {})); };
+  window.SillyTavern.loadWorldInfo = function (name) {
+    var book = clone(worldbooks[name || currentWorldbook] || {});
+    var entries = Object.create(null);
+    function validUid(value) {
+      var n = Number(value);
+      return Number.isInteger(n) && n >= 0 && n <= 2147483647 && String(n) === String(value) ? n : null;
+    }
+    var rows = Object.entries(book.entries || {}).filter(function (row) {
+      return row[1] && typeof row[1] === "object" && !Array.isArray(row[1]);
+    }).map(function (row) {
+      return { entry: row[1], preferred: validUid(row[1].uid) ?? validUid(row[1].id) ?? validUid(row[0]) };
+    });
+    var reserved = new Set(rows.map(function (row) { return row.preferred; }));
+    var next = 0;
+    rows.forEach(function (row) {
+      var uid = row.preferred;
+      if (uid === null || uid in entries) {
+        while (reserved.has(next) || next in entries) next++;
+        uid = next++;
+      }
+      row.entry.uid = uid;
+      if (row.entry.disable == null && typeof row.entry.enabled === "boolean") row.entry.disable = !row.entry.enabled;
+      if (row.entry.displayIndex == null) row.entry.displayIndex = row.entry.extensions?.display_index ?? uid;
+      entries[uid] = row.entry;
+    });
+    book.entries = entries;
+    return Promise.resolve(book);
+  };
   window.SillyTavern.saveWorldInfo = function () { return Promise.resolve({}); };
   window.SillyTavern.saveChat = function () { return Promise.resolve(); };
   window.SillyTavern.updateWorldInfoList = function () { return Promise.resolve(); };
@@ -787,7 +823,119 @@
   // host already provides, so report the level the bridge is compatible with.
   window.getTavernHelperVersion = function () { return "3.4.17"; };
   window.getScriptId = function () { return "mio-card"; };
-  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getOneCharacter", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "getCurrentChatId", "getRequestHeaders", "getScriptTrees", "getScriptTree", "replaceScriptTrees", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventMakeFirst", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "injectPrompts", "uninjectPrompts", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
+  // Workshop operates on a draft. The native confirmation writes all changed sections together.
+  var workshopPatch = Object.create(null);
+  var primaryBook = currentWorldbook;
+  var savedLibrary = D.characterData?.data?.extensions?.mios_workshop || {};
+  var additionalBooks = (savedLibrary.additional || []).slice();
+  Object.entries(savedLibrary.books || {}).forEach(function (pair) { worldbooks[pair[0]] = clone(pair[1]); });
+  function changedWorkshop(key, value) {
+    workshopPatch[key] = clone(value);
+    var button = document.getElementById("mio-workshop-save");
+    if (button) button.hidden = false;
+    var editor = document.getElementById("character_json_data");
+    if (editor) editor.value = JSON.stringify(characterObject().data);
+  }
+  function changedLibrary() {
+    var books = Object.create(null);
+    Object.keys(worldbooks).filter(name => name !== primaryBook).forEach(name => { books[name] = worldbooks[name]; });
+    changedWorkshop("library", { books: books, additional: additionalBooks });
+  }
+  window.__mioPreviewWorkshop = function () {
+    if (Object.keys(workshopPatch).length) host("previewWorkshop", JSON.stringify({ characterId: currentCharacterId(), patch: workshopPatch }));
+  };
+  window.getCharWorldbookNames = function () { return { primary: primaryBook, additional: additionalBooks.slice() }; };
+  window.setCurrentCharLorebooks = async function (name, options) {
+    var names = (options || name).additional;
+    if (!Array.isArray(names) || names.some(n => n === primaryBook || !Object.hasOwn(worldbooks, n))) throw Error("无效世界书绑定");
+    additionalBooks = Array.from(new Set(names));
+    changedLibrary();
+    window.eventEmit("settings_updated");
+  };
+  var pageReplaceScripts = window.replaceScriptTrees;
+  window.replaceScriptTrees = function (trees) {
+    var result = pageReplaceScripts(trees);
+    changedWorkshop("scripts", trees);
+    return result;
+  };
+  function checkedBook(name) {
+    if (typeof name !== "string" || !name.length || !safeKey(name)) throw Error("无效世界书名");
+  }
+  window.SillyTavern.saveWorldInfo = async function (name, raw) {
+    checkedBook(name);
+    if (!raw?.entries || typeof raw.entries !== "object") throw Error("无效世界书");
+    var book = clone(raw);
+    if (name === primaryBook) {
+      var entries = Object.values(book.entries).map(function (entry) {
+        var value = clone(entry);
+        if (typeof value.disable === "boolean") value.enabled = !value.disable;
+        return value;
+      });
+      if (Array.isArray(D.worldbook?.entries)) book.entries = entries;
+      else book.entries = Object.fromEntries(entries.map(e => [e.uid, e]));
+      changedWorkshop("book", book);
+    }
+    worldbooks[name] = clone(raw);
+    if (name !== primaryBook) changedLibrary();
+    window.eventEmit("worldinfo_updated", name, await window.SillyTavern.loadWorldInfo(name));
+  };
+  function workshopEntry(e, index) {
+    var strategy = e.strategy, pos = e.position, group = e.effect || {}, recursion = e.recursion || {};
+    return { uid:e.uid, comment:e.name, disable:!e.enabled, displayIndex:index, content:e.content,
+      constant:strategy.type === "constant", vectorized:strategy.type === "vectorized", key:strategy.keys,
+      selective:true, keysecondary:strategy.keys_secondary.keys, selectiveLogic:["and_any","not_all","not_any","and_all"].indexOf(strategy.keys_secondary.logic),
+      scanDepth:strategy.scan_depth === "same_as_global" ? null : strategy.scan_depth,
+      position:["before_character_definition","after_character_definition","before_author_note","after_author_note","at_depth","before_example_messages","after_example_messages","outlet"].indexOf(pos.type),
+      role:["system","user","assistant"].indexOf(pos.role), depth:pos.depth, order:pos.order,
+      useProbability:true, probability:e.probability, excludeRecursion:recursion.prevent_incoming, preventRecursion:recursion.prevent_outgoing,
+      delayUntilRecursion:recursion.delay_until, sticky:group.sticky, cooldown:group.cooldown, delay:group.delay,
+      outletName:e.outletName, group:e.group, groupOverride:e.groupOverride, groupWeight:e.groupWeight, useGroupScoring:e.useGroupScoring,
+      matchWholeWords:e.matchWholeWords, caseSensitive:e.caseSensitive, automationId:e.automationId,
+      matchPersonaDescription:e.matchPersonaDescription, matchCharacterDescription:e.matchCharacterDescription,
+      matchCharacterPersonality:e.matchCharacterPersonality, matchCharacterDepthPrompt:e.matchCharacterDepthPrompt,
+      matchScenario:e.matchScenario, matchCreatorNotes:e.matchCreatorNotes, triggers:e.triggers, ignoreBudget:e.ignoreBudget, extra:e.extra };
+  }
+  window.createOrReplaceWorldbook = async function (name, data) {
+    checkedBook(name);
+    if (!Array.isArray(data)) return window.SillyTavern.saveWorldInfo(name, data);
+    var entries = Object.create(null);
+    data.forEach(function (row, index) {
+      if (!Number.isSafeInteger(row.uid) || Object.hasOwn(entries, row.uid)) throw Error("世界书 UID 无效或重复");
+      entries[row.uid] = workshopEntry(row, index);
+    });
+    await window.SillyTavern.saveWorldInfo(name, {name:name, entries:entries});
+    return true;
+  };
+  window.deleteWorldbook = async function (name) {
+    checkedBook(name);
+    if (name === primaryBook || additionalBooks.includes(name)) throw Error("请先解除世界书绑定");
+    delete worldbooks[name]; changedLibrary(); window.eventEmit("worldinfo_deleted", name);
+  };
+  if (typeof window.fetch === "function") {
+    var originalFetch = window.fetch.bind(window);
+    window.fetch = async function (input, init) {
+      var url = new URL(typeof input === "string" ? input : input.url, window.location.href);
+      var endpoints = ["/api/worldinfo/get","/api/characters/get","/api/characters/merge-attributes","/api/settings/get"];
+      if (url.origin !== "https://mio.local" || !endpoints.includes(url.pathname) || init?.method !== "POST") return originalFetch(input, init);
+      var body = JSON.parse(init.body || "{}"), data = characterObject();
+      function response(value, status) { return new Response(JSON.stringify(value), {status:status || 200,headers:{"Content-Type":"application/json"}}); }
+      if (url.pathname === endpoints[0]) return Object.hasOwn(worldbooks, body.name) ? response(await window.SillyTavern.loadWorldInfo(body.name)) : response({},404);
+      if (url.pathname === endpoints[3]) return response({world_names:Object.keys(worldbooks),settings:JSON.stringify({world_info_settings:{world_info:{charLore:[{name:data.avatar.replace(/\.[^/.]+$/, ""),extraBooks:additionalBooks}]}}})});
+      if ((body.avatar_url || body.avatar) !== data.avatar) return response({},404);
+      var ext = data.data.extensions || (data.data.extensions = {});
+      ext.world = primaryBook;
+      if (url.pathname === endpoints[1]) return response(data);
+      var change = body.data?.extensions || {};
+      if (Array.isArray(change.regex_scripts)) {
+        ext.regex_scripts = clone(change.regex_scripts); changedWorkshop("regex", ext.regex_scripts);
+      } else if (Array.isArray(change.tavern_helper?.scripts)) {
+        ext.tavern_helper = Object.assign({}, ext.tavern_helper, {scripts:clone(change.tavern_helper.scripts)});
+        changedWorkshop("scripts", ext.tavern_helper.scripts);
+      } else return response({},400);
+      return response({});
+    };
+  }
+  var helperNames = ["getChatMessages", "getCurrentMessageId", "setChatMessage", "setChatMessages", "createChatMessages", "deleteChatMessages", "getVariables", "replaceVariables", "insertOrAssignVariables", "substitudeMacros", "getLastMessageId", "getCharacter", "getOneCharacter", "getCurrentCharacterId", "getCurrentCharacterName", "getCharWorldbookNames", "setCurrentCharLorebooks", "getCurrentChatId", "getRequestHeaders", "getScriptTrees", "getScriptTree", "replaceScriptTrees", "getWorldbook", "getWorldbookNames", "loadWorldbook", "createOrReplaceWorldbook", "deleteWorldbook", "getLorebookEntries", "formatAsTavernRegexedString", "triggerSlash", "eventOn", "eventOnce", "eventMakeFirst", "eventEmit", "eventRemoveListener", "toastr", "getModel", "sendMessage", "registerSlashCommand", "getButtonEvent", "readButtonEvent", "initializeGlobal", "getTavernVersion", "getTavernHelperVersion", "injectPrompts", "uninjectPrompts", "getScriptButtons", "setScriptButtons", "appendInexistentScriptButtons"];
   window.TavernHelper = {};
   helperNames.forEach(function (name) { window.TavernHelper[name] = window[name]; });
   window.TavernHelper.tavern_events = window.tavern_events;
@@ -806,7 +954,7 @@
     var nextMessages = Array.isArray(data.messages) ? clone(data.messages) : [];
     D = data;
     window.__MIO__ = data;
-    resetCharacterCaches();
+    if (!Object.keys(workshopPatch).length) resetCharacterCaches();
     try {
       Array.prototype.forEach.call(document.querySelectorAll("iframe"), function (frame) {
         try { if (frame.contentWindow && typeof frame.contentWindow.__mioParentUpdate === "function") frame.contentWindow.__mioParentUpdate(data); } catch (_) {}

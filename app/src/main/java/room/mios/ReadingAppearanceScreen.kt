@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.File
 
-internal val readingBackgrounds = listOf("mist" to "雾光", "window" to "窗边", "shelf" to "书架", "night" to "晚安")
+internal val readingBackgrounds = listOf("solid" to "纯色", "stardust" to "星尘", "mist" to "雾光", "window" to "窗边", "shelf" to "书架", "night" to "晚安")
 internal fun readingBackgroundResource(id: String): Int = when (id) {
     "window" -> R.drawable.home_background
     "shelf" -> R.drawable.contacts_background
@@ -40,7 +40,13 @@ internal fun readingBackgroundResource(id: String): Int = when (id) {
     else -> R.drawable.chat_background
 }
 
+internal val stardustGradient = androidx.compose.ui.graphics.Brush.linearGradient(
+    listOf(Color(0xFF0B1838), Color(0xFF233760), Color(0xFF4D4177))
+)
+
 @Composable internal fun ReadingBackgroundLayer(profile: ReadingProfile, backgrounds: List<ReadingBackground>, modifier: Modifier = Modifier) {
+    if (profile.backgroundId == "stardust") { Box(modifier.fillMaxSize().background(stardustGradient)); return }
+    if (profile.backgroundId == "solid") { Box(modifier.fillMaxSize().background(Color(android.graphics.Color.parseColor(profile.backgroundColor)))); return }
     val image = backgrounds.firstOrNull { it.id == profile.backgroundId }?.image
     val bitmap = remember(image) { image?.let { runCatching { val bytes = java.util.Base64.getDecoder().decode(it); android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() } }
     if (bitmap != null) Image(bitmap, null, modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -123,6 +129,10 @@ internal fun readingBackgroundResource(id: String): Int = when (id) {
                         Glyph("down", "切换阅读方案", modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded = schemeMenu, onDismissRequest = { schemeMenu = false }) {
+                        if (profiles.none { it.id == "midnight" }) DropdownMenuItem(text = { Text("黑夜") }, onClick = {
+                            schemeMenu = false
+                            guarded { val p = ReadingProfile(id = "midnight", name = uniqueName("黑夜"), backgroundId = "solid").withStardustColors(); select(p); onSave(p, true) }
+                        })
                         profiles.forEach { profile -> DropdownMenuItem(text = { Text(profile.name + if (original.activeReadingProfile().id == profile.id) " · 已启用" else "") }, onClick = { schemeMenu = false; guarded { select(profile); onActivate(profile.id) } }) }
                     }
                 }
@@ -159,9 +169,11 @@ internal fun readingBackgroundResource(id: String): Int = when (id) {
             }
             OutlinedButton(onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("从本机选择背景") }
         }
+        if (draft.backgroundId == "solid") item { AppearanceColor("背景颜色", draft.backgroundColor) { draft = draft.copy(backgroundColor = it) } }
         item { AppearanceHeading("头像背景") }
-        item { ToggleRow("显示当前发送者的头像", draft.showPortrait) { draft = draft.copy(showPortrait = it) } }
-        if (draft.showPortrait) {
+        item { ToggleRow("我的消息背景显示我的头像", draft.showPortrait) { draft = draft.copy(showPortrait = it) } }
+        item { ToggleRow("角色消息背景显示角色头像", draft.showCharacterPortrait) { draft = draft.copy(showCharacterPortrait = it) } }
+        if (draft.showPortrait || draft.showCharacterPortrait) {
             item { AppearanceSlider("头像大小", "${(draft.portraitScale * 100).toInt()}%", draft.portraitScale, .35f..1f) { draft = draft.copy(portraitScale = it) } }
             item { AppearanceSlider("头像不透明度", "${(draft.portraitAlpha * 100).toInt()}%", draft.portraitAlpha, 0f..1f) { draft = draft.copy(portraitAlpha = it) } }
             item { ToggleRow("位置跟随发送者（你在左，角色在右）", draft.portraitBySpeaker) { draft = draft.copy(portraitBySpeaker = it) } }

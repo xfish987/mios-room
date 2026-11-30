@@ -3,6 +3,7 @@ package room.mios
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.webkit.*
+import kotlinx.serialization.json.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,7 +52,8 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
     onFloating: (Boolean) -> Unit = {},
     onToast: (String) -> Unit = {},
     onCommands: (List<CardCommand>) -> Unit = {},
-    onInjected: (List<InjectedTurn>) -> Unit = {},
+    onWorkshopDraft: (String) -> Unit = {},
+    onInjected: (String, List<InjectedTurn>) -> Unit = { _, _ -> },
     onBridgeSend: ((String) -> Unit)? = null,
     onBridgeDraft: ((String) -> Unit)? = null,
     onBridgeVariables: ((String) -> Unit)? = null,
@@ -66,6 +68,7 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
     val floating by rememberUpdatedState(onFloating)
     val toast by rememberUpdatedState(onToast)
     val commands by rememberUpdatedState(onCommands)
+    val workshopDraft by rememberUpdatedState(onWorkshopDraft)
     val injected by rememberUpdatedState(onInjected)
     val send by rememberUpdatedState(onBridgeSend)
     val draft by rememberUpdatedState(onBridgeDraft)
@@ -104,10 +107,15 @@ internal class CardSessionWebView(context: android.content.Context) : WebView(co
                     val parsed = CardSession.parseCommands(json)
                     post { commands?.invoke(parsed) }
                 }
+                @android.webkit.JavascriptInterface fun previewWorkshop(raw: String?) {
+                    if (raw != null && raw.length in 2..8_000_000) post { workshopDraft(raw) }
+                }
                 @android.webkit.JavascriptInterface fun injected(value: String?) {
                     val json = value.orEmpty(); if (json.length > 2_000_000) return
-                    val parsed = CardSession.parseInjected(json)
-                    post { injected?.invoke(parsed) }
+                    val payload = runCatching { codec.parseToJsonElement(json).jsonObject }.getOrNull() ?: return
+                    val id = (payload["requestId"] as? JsonPrimitive)?.content ?: return
+                    val parsed = CardSession.parseInjected(payload)
+                    post { injected?.invoke(id, parsed) }
                 }
                 @android.webkit.JavascriptInterface fun floating(value: Boolean) {
                     if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) android.util.Log.d("CardSession", "floating=$value")

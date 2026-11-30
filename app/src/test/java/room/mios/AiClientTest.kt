@@ -1,5 +1,6 @@
 package room.mios
 
+import kotlinx.serialization.json.*
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -65,6 +66,25 @@ class AiClientTest {
         val error = runCatching { client.models(url("/v1"), "channel-secret") }.exceptionOrNull()?.message.orEmpty()
         assertTrue(error.contains("401")); assertFalse(error.contains("private-key-material")); assertFalse(error.contains("channel-secret"))
     }
+    @Test fun chatRequestKeepsCardInjectionAfterLatestMessageWithDelayedPreset() = runBlocking {
+        val story = Story(characterId = "c", title = "test", messages = listOf(
+            Message(role = "assistant", text = "history"), Message(role = "user", text = "latest")
+        ))
+        val preset = Preset(entries = listOf(PromptEntry("chatHistory", marker = true),
+            PromptEntry("userLastReply", marker = true), PromptEntry("extra", content = "preset", depth = 1)))
+        val settings = Settings(baseUrl = url("/v1"))
+        val payload = """{"prompts":[{"content":"card-injection","role":"system","depth":0}]}"""
+        for (prompts in listOf(CardSession.parseInjected(payload), emptyList())) {
+            val turns = PromptEngine.build(Character(), Persona(), preset, story, settings, emptyList(), prompts)
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+            client.chat(settings, "test", turns) {}
+            val messages = codec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("messages").jsonArray
+            val expected = listOf("history", "preset", "latest") + prompts.map { it.content }
+            assertEquals(expected, messages.map { it.jsonObject.getValue("content").jsonPrimitive.content })
+            if (prompts.isNotEmpty()) assertEquals("system", messages.last().jsonObject.getValue("role").jsonPrimitive.content)
+        }
+    }
+
     @Test fun sseAccumulatesOnlyVisibleContent() = runBlocking {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"，Mio\"}}]}\n\ndata: [DONE]\n\n"))
         val chunks = mutableListOf<String>()
@@ -91,10 +111,77 @@ class AiClientTest {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"error\":{\"code\":\"capacity_saturated\",\"retryable\":true,\"retry_after_seconds\":0}}\n\n"))
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"}}]}\n\ndata: [DONE]\n\n"))
         val chunks = mutableListOf<String>()
-        client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) { chunks += it }
+        client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello")), storyGeneration = true) { chunks += it }
         assertEquals(listOf("重试成功"), chunks)
         assertEquals(2, server.requestCount)
     }
+    private val protectedSettings get() = Settings(baseUrl = url("/v1"), model = "gemini-test", pluginStates = mapOf("twintail" to true))
+    private val userTurns = listOf(ChatTurn("user", "hello"))
+
+    private fun limitedReply() = MockResponse().setHeader("Content-Type", "text/event-stream")
+        .setBody("""data: {"choices":[{"delta":{"content":"first"},"finish_reason":"length"}]}""" + "\n\ndata: [DONE]\n")
+
+    @Test fun fragmentedPresetEchoAppearsOnlyOnce() = runBlocking {
+        val chunks = listOf("开", "头", "正文").joinToString("\n\n") { """data: {"choices":[{"delta":{"content":"$it"}}]}""" }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(chunks + "\n\ndata: [DONE]\n"))
+        val updates = mutableListOf<String>()
+        client.chat(protectedSettings, "test", userTurns + ChatTurn("assistant", "开头"), true) { updates += it }
+        assertEquals(listOf("开头正文"), updates)
+    }
+
+    @Test fun missingFinishReasonChecksFenceInBothFormats() = runBlocking {
+        for (stream in listOf(true, false)) {
+            server.enqueue(if (stream) MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("""data: {"choices":[{"delta":{"content":"~~~html"}}]}""" + "\n\ndata: [DONE]\n")
+                else MockResponse().setBody("""{"choices":[{"message":{"content":"~~~html"}}]}"""))
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"\n~~~"}}]}"""))
+            var received = ""
+            client.chat(protectedSettings, "test", userTurns, true) { received = it }
+            assertEquals("~~~html\n~~~", received)
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun stopAndFinalCommitHaveOneWinnerPerGeneration() {
+        val reply = ReplyCommit()
+        assertTrue(reply.stop())
+        assertFalse(reply.beginCommit())
+        reply.reset()
+        assertTrue(reply.beginCommit())
+        assertFalse(reply.stop())
+        assertFalse(reply.stopped)
+    }
+
+    @Test fun oversizedContinuationPreservesFirstReplyWithoutSecondRequest() = runBlocking {
+        server.enqueue(limitedReply())
+        var received = ""
+        val error = runCatching { client.chat(protectedSettings.copy(contextChars = 8), "test", userTurns, true) { received = it } }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("上下文预算"))
+        assertEquals("first", received)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun auxiliaryRequestNeverContinuesLimitedReply() = runBlocking {
+        server.enqueue(limitedReply())
+        client.chat(protectedSettings, "test", userTurns) {}
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun presetAloneCannotCompleteEmptyStream() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n"))
+        val chunks = mutableListOf<String>()
+        val result = runCatching { client.chat(protectedSettings, "test", userTurns + ChatTurn("assistant", "预填"), true) { chunks += it } }
+        assertTrue(result.isFailure)
+        assertTrue(chunks.isEmpty())
+    }
+
+    @Test fun stopBeforeContinuationKeepsRequestCountAtOne() = runBlocking {
+        server.enqueue(limitedReply())
+        val result = runCatching { client.chat(protectedSettings, "test", userTurns, true) { client.stop() } }
+        assertTrue(result.isFailure)
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun persistentSseOverloadFailsWithRetryHint() = runBlocking {
         repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"error\":{\"type\":\"context_length_exceeded\"}}\n\n")) }
         val error = runCatching { client.chat(Settings(baseUrl = url("/v1")), "test-key", listOf(ChatTurn("user", "hello"))) {} }.exceptionOrNull()?.message.orEmpty()

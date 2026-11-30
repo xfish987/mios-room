@@ -23,12 +23,10 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
     out.toByteArray()
 }
 
-@Composable fun CharacterEditor(original: Character, onClose: () -> Unit, onSave: (Character) -> Unit, initialPage: Int = 0) {
+@Composable fun CharacterEditor(original: Character, onClose: () -> Unit, onSave: (Character) -> Unit, initialPage: Int = 0, onCopyGlobal: ((JsonObject) -> Unit)? = null) {
     var value by remember { mutableStateOf(original) }
     var avatarBusy by remember { mutableStateOf(false) }
     var page by remember(initialPage) { mutableIntStateOf(initialPage) }
-    var selected by remember { mutableStateOf<JsonObject?>(null) }
-    var selectedIndex by remember { mutableIntStateOf(-1) }
     var regex by remember { mutableStateOf<JsonObject?>(null) }
     var notice by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -49,14 +47,8 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
     }
     val jsonExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { export(it, false) }
     val pngExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { export(it, true) }
-    val bookImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { notice = runCatching {
-            val book = withContext(Dispatchers.IO) { codec.parseToJsonElement(context.contentResolver.openInputStream(uri)?.readBytesLimited(4_000_000)?.toString(Charsets.UTF_8) ?: error("无法读取世界书")).jsonObject }
-            val normalized = WorldInfo.entries(book).map { entry -> entry.changed("keys" to JsonArray(entry.strings("keys").ifEmpty { entry.strings("key") }.map(::JsonPrimitive)), "secondary_keys" to JsonArray(entry.strings("secondary_keys").ifEmpty { entry.strings("keysecondary") }.map(::JsonPrimitive)), "enabled" to JsonPrimitive(entry.bool("enabled", !entry.bool("disable"))), "insertion_order" to JsonPrimitive(entry.num("insertion_order", entry.num("order", 100))), "position" to JsonPrimitive(entry.str("position").ifBlank { if (entry.num("position") == 1) "after_char" else "before_char" })) }
-            value = value.copy(book = book.changed("entries" to JsonArray(normalized))); "世界书已载入"
-        }.getOrElse { it.message ?: "世界书导入失败" } }
-    }
-    EditorShell(if (initialPage == 1) "世界书管理" else if (initialPage == 2) "角色正则" else "角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, tabs = {
+    val editorScroll = androidx.compose.foundation.rememberScrollState()
+    EditorShell(if (initialPage == 1) "世界书管理" else if (initialPage == 2) "角色正则" else "角色档案", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && !avatarBusy, scroll = editorScroll, tabs = {
         Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("角色", "世界书", "正则", "导出").forEachIndexed { i, title -> FilterChip(selected = page == i, onClick = { page = i }, label = { Text(title) }) } }
     }) {
         if (notice.isNotBlank()) Note(notice)
@@ -66,6 +58,7 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
                 Field("名字 · name", value.name, { value = value.copy(name = it) })
                 ToggleRow("聊天专用角色", value.chatCharacter) { value = value.copy(chatCharacter = it) }
                 Note("开启后显示在「聊天角色」名单；点卡片直接进入聊天。关闭后仍可从角色菜单或首页「和谁聊天」进入聊天。")
+                if (value.chatCharacter) Field("背景旁白 · 首次对话", value.chatBackground, { value = value.copy(chatBackground = it) }, 4)
                 Field("角色描述 · description", value.description, { value = value.copy(description = it) }, 4)
                 Field("性格 · personality", value.personality, { value = value.copy(personality = it) }, 2)
                 Field("故事背景 · scenario", value.scenario, { value = value.copy(scenario = it) }, 3)
@@ -81,15 +74,8 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
                 Field("标签（逗号分隔）", value.tags.joinToString(","), { value = value.copy(tags = it.split(',', '，').map(String::trim).filter(String::isNotBlank)) })
             }
             1 -> {
-                Field("世界书名称", value.book.str("name"), { value = value.copy(book = value.book.changed("name" to JsonPrimitive(it))) })
-                Field("扫描最近消息数", value.book.num("scan_depth", 2).toString(), { it.toIntOrNull()?.let { n -> value = value.copy(book = value.book.changed("scan_depth" to JsonPrimitive(n.coerceIn(1, 100)))) } })
-                Field("世界书预算（Tokens 估算）", value.book.num("token_budget", 2048).toString(), { it.toIntOrNull()?.let { n -> value = value.copy(book = value.book.changed("token_budget" to JsonPrimitive(n.coerceIn(1, 32000)))) } })
-                ToggleRow("递归扫描", value.book.bool("recursive_scanning")) { value = value.copy(book = value.book.changed("recursive_scanning" to JsonPrimitive(it))) }
-                OutlinedButton(onClick = { bookImport.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth()) { Text("导入世界书 JSON") }
-                WorldInfo.entries(value.book).forEachIndexed { i, e ->
-                    MenuRow("book", e.str("name").ifBlank { e.str("comment", "条目 ${i + 1}") }, (if (e.bool("constant")) "常驻" else e.strings("keys").joinToString("、")) + if (e.bool("enabled", true)) " · 已启用" else " · 已关闭") { selectedIndex = i; selected = e }
-                }
-                Button(onClick = { selectedIndex = -1; selected = buildJsonObject { put("id", WorldInfo.entries(value.book).size); put("name", "新条目"); put("enabled", true); put("content", ""); put("keys", JsonArray(emptyList())); put("position", "before_char") } }, modifier = Modifier.fillMaxWidth()) { Text("新增世界书条目") }
+                WorldBookFields(value.book, { value = value.copy(book = it) }, editorScroll, onCopyGlobal)
+
             }
             else -> {
                 if (page == 2) {
@@ -118,13 +104,7 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
     regex?.let { rule -> RegexEditor(rule, { regex = null }, { changed ->
         value = value.copy(regexScripts = if (value.regexScripts.any { it.str("id") == changed.str("id") }) value.regexScripts.map { if (it.str("id") == changed.str("id")) changed else it } else value.regexScripts + changed); regex = null
     }, "角色正则") }
-    selected?.let { entry ->
-        WorldEntryEditor(entry, { selected = null }, { changed ->
-            val rows = WorldInfo.entries(value.book).toMutableList()
-            if (selectedIndex < 0) { if (changed != null) rows.add(changed) } else if (changed == null) rows.removeAt(selectedIndex) else rows[selectedIndex] = changed
-            value = value.copy(book = value.book.changed("entries" to JsonArray(rows))); selected = null
-        })
-    }
+
 }
 
 @Composable fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
@@ -134,10 +114,19 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
 @Composable fun WorldEntryEditor(original: JsonObject, onClose: () -> Unit, onSave: (JsonObject?) -> Unit) {
     var v by remember { mutableStateOf(original) }
     fun str(key: String, text: String) { v = v.changed(key to JsonPrimitive(text)) }
-    EditorShell("世界书条目", v != original, onClose, { onSave(v) }) {
+    var primary by remember { mutableStateOf(original.strings("keys").ifEmpty { original.strings("key") }.joinToString(",")) }
+    var secondary by remember { mutableStateOf(original.strings("secondary_keys").ifEmpty { original.strings("keysecondary") }.joinToString(",")) }
+    fun keywords(raw: String) = JsonArray(raw.split(',', '，').map(String::trim).filter(String::isNotEmpty).map(::JsonPrimitive))
+    fun updated() = JsonObject(v - "key" - "keysecondary").changed("keys" to keywords(primary), "secondary_keys" to keywords(secondary))
+    val position = WorldInfo.position(v)
+    var depthText by remember { mutableStateOf(WorldInfo.depth(original).toString()) }
+    fun place(at: String = position, role: String = WorldInfo.role(v)) {
+        v = WorldInfo.withPlacement(v, at, depthText.toIntOrNull() ?: WorldInfo.depth(v), role)
+    }
+    EditorShell("世界书条目", v != original || primary != original.strings("keys").joinToString(",") || secondary != original.strings("secondary_keys").joinToString(","), onClose, { onSave(updated()) }, canSave = position != "at_depth" || depthText.toIntOrNull() != null) {
         Field("标题", v.str("name", v.str("comment")), { str("name", it) })
-        Field("主关键词（逗号分隔）", v.strings("keys").joinToString(","), { v = v.changed("keys" to JsonArray(it.split(',', '，').map(String::trim).filter(String::isNotBlank).map(::JsonPrimitive))) })
-        Field("次关键词（逗号分隔）", v.strings("secondary_keys").joinToString(","), { v = v.changed("secondary_keys" to JsonArray(it.split(',', '，').map(String::trim).filter(String::isNotBlank).map(::JsonPrimitive))) })
+        Field("主关键词（逗号分隔）", primary, { primary = it })
+        Field("次关键词（逗号分隔）", secondary, { secondary = it })
         Field("正文", v.str("content"), { str("content", it) }, 6)
         ToggleRow("启用", v.bool("enabled", true)) { v = v.changed("enabled" to JsonPrimitive(it)) }
         ToggleRow("常驻（不需要关键词）", v.bool("constant")) { v = v.changed("constant" to JsonPrimitive(it)) }
@@ -145,7 +134,68 @@ fun InputStream.readBytesLimited(limit: Int): ByteArray = use {
         ToggleRow("区分大小写", v.bool("case_sensitive")) { v = v.changed("case_sensitive" to JsonPrimitive(it)) }
         ToggleRow("关键词使用正则", v.bool("use_regex")) { v = v.changed("use_regex" to JsonPrimitive(it)) }
         Field("插入顺序", v.num("insertion_order", 100).toString(), { it.toIntOrNull()?.let { n -> v = v.changed("insertion_order" to JsonPrimitive(n)) } })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("before_char" to "角色前", "after_char" to "角色后").forEach { (position, title) -> FilterChip(selected = v.str("position", "before_char") == position, onClick = { str("position", position) }, label = { Text(title) }) } }
+        Text("插入位置")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("before_char" to "角色前", "after_char" to "角色后", "at_depth" to "指定深度").forEach { (at, label) ->
+                FilterChip(selected = position == at, onClick = { place(at) }, label = { Text(label) })
+            }
+        }
+        if (position == "at_depth") {
+            Field("插入深度", depthText, { input ->
+                if (input.all(Char::isDigit)) {
+                    depthText = input
+                    if (input.toIntOrNull() != null) place()
+                }
+            }, hint = "0 插在最新消息之后，1 插在最新消息之前。")
+            Text("消息身份")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("system" to "系统", "user" to "用户", "assistant" to "助手").forEach { (role, label) ->
+                    FilterChip(selected = WorldInfo.role(v) == role, onClick = { place(role = role) }, label = { Text(label) })
+                }
+            }
+        }
         TextButton(onClick = { onSave(null) }) { Text("删除此条目") }
+    }
+}
+
+@Composable fun WorldBookFields(book: JsonObject, onChange: (JsonObject) -> Unit, scroll: androidx.compose.foundation.ScrollState, onCopyGlobal: ((JsonObject) -> Unit)? = null) {
+    var expanded by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf<JsonObject?>(null) }
+    var selectedIndex by remember { mutableIntStateOf(-1) }
+    val bookImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { notice = runCatching {
+            val book = withContext(Dispatchers.IO) { codec.parseToJsonElement(context.contentResolver.openInputStream(uri)?.readBytesLimited(4_000_000)?.toString(Charsets.UTF_8) ?: error("无法读取世界书")).jsonObject }
+            val normalized = WorldInfo.entries(book).map { entry -> entry.changed("keys" to JsonArray(entry.strings("keys").ifEmpty { entry.strings("key") }.map(::JsonPrimitive)), "secondary_keys" to JsonArray(entry.strings("secondary_keys").ifEmpty { entry.strings("keysecondary") }.map(::JsonPrimitive)), "enabled" to JsonPrimitive(entry.bool("enabled", !entry.bool("disable"))), "insertion_order" to JsonPrimitive(entry.num("insertion_order", entry.num("order", 100))), "position" to JsonPrimitive(entry.str("position").ifBlank { if (entry.num("position") == 1) "after_char" else "before_char" })) }
+            onChange(book.changed("entries" to JsonArray(normalized))); "世界书已载入"
+        }.getOrElse { it.message ?: "世界书导入失败" } }
+    }
+    if (notice.isNotBlank()) Note(notice)
+    val title = book.str("name").ifBlank { "未命名世界书" }
+    MenuRow("book", title, "扫描 ${book.num("scan_depth", 2)} 条消息 · ${book.num("token_budget", 2048)} tokens · ${if (expanded) "收起设置" else "展开设置"}") { expanded = !expanded }
+    if (expanded) {
+                Field("世界书名称", book.str("name"), { onChange(book.changed("name" to JsonPrimitive(it))) })
+                Field("扫描最近消息数", book.num("scan_depth", 2).toString(), { it.toIntOrNull()?.let { n -> onChange(book.changed("scan_depth" to JsonPrimitive(n.coerceIn(1, 100)))) } })
+                Field("世界书预算（Tokens 估算）", book.num("token_budget", 2048).toString(), { it.toIntOrNull()?.let { n -> onChange(book.changed("token_budget" to JsonPrimitive(n.coerceIn(1, 32000)))) } })
+                ToggleRow("递归扫描", book.bool("recursive_scanning")) { onChange(book.changed("recursive_scanning" to JsonPrimitive(it))) }
+        TextButton(onClick = { expanded = false }) { Text("完成设置") }
+    }
+                OutlinedButton(onClick = { bookImport.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth()) { Text("导入世界书 JSON") }
+    WorldEntryList(remember(book) { WorldInfo.entries(book) }, scroll,
+        onEdit = { index -> selectedIndex = index; selected = WorldInfo.entries(book)[index] },
+        onReorder = { rows -> onChange(book.changed("entries" to JsonArray(rows))) })
+                Button(onClick = { selectedIndex = -1; selected = buildJsonObject { put("id", WorldInfo.entries(book).size); put("name", "新条目"); put("enabled", true); put("content", ""); put("keys", JsonArray(emptyList())); put("position", "before_char") } }, modifier = Modifier.fillMaxWidth()) { Text("新增世界书条目") }
+    if (onCopyGlobal != null && book.isNotEmpty()) {
+        OutlinedButton(onClick = { onCopyGlobal(book) }) { Text("另存为全局世界书") }
+        TextButton(onClick = { onChange(JsonObject(emptyMap())) }) { Text("移除角色世界书") }
+    }
+    selected?.let { entry ->
+        WorldEntryEditor(entry, { selected = null }, { changed ->
+            val rows = WorldInfo.entries(book).toMutableList()
+            if (selectedIndex < 0) { if (changed != null) rows.add(changed) } else if (changed == null) rows.removeAt(selectedIndex) else rows[selectedIndex] = changed
+            onChange(book.changed("entries" to JsonArray(rows))); selected = null
+        })
     }
 }

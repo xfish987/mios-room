@@ -21,16 +21,15 @@ import kotlinx.serialization.json.*
     var regex by remember { mutableStateOf<JsonObject?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
-    var notice by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope(); val context = LocalContext.current
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch { notice = runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(TavernPresets.json(value)) } ?: error("无法写入文件") }; "已导出 SillyTavern 预设" }.getOrElse { it.message ?: "导出失败" } }
-    }
     EditorShell("提示词预设", value != original, onClose, { onSave(value) }, value.name.isNotBlank() && value.entries.isNotEmpty(), tabs = {
         Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("提示词", "正则", "格式").forEachIndexed { i, name -> FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(name) }) } }
     }) {
         Field("预设名称", value.name, { value = value.copy(name = it) })
-        if (notice.isNotBlank()) Note(notice)
+        val mergeKey = "mio_merge_adjacent_roles"
+        val merge = (value.source[mergeKey] as? JsonPrimitive)?.booleanOrNull
+        ToggleRow("合并相邻同角色提示词", merge ?: value.entries.any { it.enabled && "{{压缩相邻消息" in it.content }) {
+            value = value.copy(source = value.source.changed(mergeKey to JsonPrimitive(it)))
+        }
         when (tab) {
             0 -> {
                 Note("SillyTavern prompts / prompt_order：从上到下编排，固定动态标记可关闭。房间内的选项覆盖值独立保存。")
@@ -73,7 +72,6 @@ import kotlinx.serialization.json.*
                 listOf("wi_format" to "世界书格式 · {0}", "scenario_format" to "场景格式 · {{scenario}}", "personality_format" to "性格格式 · {{personality}}", "new_chat_prompt" to "新聊天提示词", "new_example_chat_prompt" to "示例对话前缀", "continue_nudge_prompt" to "继续提示词", "assistant_prefill" to "Assistant 预填").forEach { (key, label) -> Field(label, value.source.str(key), { value = value.copy(source = value.source.changed(key to JsonPrimitive(it))) }, 2) }
                 ToggleRow("合并相邻 system 消息", value.source.bool("squash_system_messages")) { value = value.copy(source = value.source.changed("squash_system_messages" to JsonPrimitive(it))) }
                 Note("保留导入的扩展与未知字段。Tavern Helper、STscript、远程素材及 JavaScript 不执行；外部扩展宏若未兼容会在发送前提示。")
-                OutlinedButton(onClick = { exporter.launch("${value.name}.json") }, modifier = Modifier.fillMaxWidth()) { Text("导出 SillyTavern 预设 JSON") }
             }
         }
     }

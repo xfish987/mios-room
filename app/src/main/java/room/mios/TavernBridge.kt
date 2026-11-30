@@ -86,14 +86,32 @@ object TavernBridge {
             is JsonObject -> raw.entries.map { (key, item) -> key to item }
             else -> emptyList()
         }
+        val rows = entries.mapNotNull { (key, value) ->
+            (value as? JsonObject)?.let { key to it }
+        }
+        fun validUid(text: String?) = text?.toIntOrNull()?.takeIf { it >= 0 && it.toString() == text }
+        fun preferredUid(key: String, entry: JsonObject) =
+            validUid((entry["uid"] as? JsonPrimitive)?.content) ?: validUid((entry["id"] as? JsonPrimitive)?.content) ?: validUid(key)
+        val reserved = rows.mapNotNull { (key, entry) ->
+            preferredUid(key, entry)
+        }.toSet()
+        val used = mutableSetOf<Int>()
+        var next = 0
         return buildJsonObject {
             put("name", "当前世界书")
             put("entries", buildJsonObject {
-                entries.forEach { (key, item) ->
-                    val entry = (item as? JsonObject) ?: JsonObject(emptyMap())
-                    put(key, buildJsonObject {
+                rows.forEach { (key, entry) ->
+                    val preferred = preferredUid(key, entry)
+                    val uid = if (preferred != null && used.add(preferred)) preferred else {
+                        while (next in reserved || next in used) next++
+                        used.add(next)
+                        next++
+                    }
+                    put(uid.toString(), buildJsonObject {
                         entry.forEach { (field, value) -> put(field, value) }
-                        if (!entry.containsKey("uid")) put("uid", JsonPrimitive(key.toIntOrNull() ?: key.hashCode()))
+                        put("uid", uid)
+                        if (entry["disable"] == null) (entry["enabled"] as? JsonPrimitive)?.booleanOrNull?.let { put("disable", !it) }
+                        if (entry["displayIndex"] == null) put("displayIndex", (entry["extensions"] as? JsonObject)?.get("display_index") ?: JsonPrimitive(uid))
                     })
                 }
             })
@@ -111,13 +129,13 @@ object TavernBridge {
             }
         }
         return buildJsonObject {
-            put("plugins", buildJsonObject { PluginManifests.builtIns.forEach { put(it.id, PluginManifests.enabled(settings, it.id)) } })
+            put("plugins", buildJsonObject { PluginManifests.builtIns.forEach { put(it.id, PluginManifests.enabled(settings, it.id, story)) } })
             put("model", settings.model)
             put("characterData", buildJsonObject {
                 put("id", character.id); put("name", character.name); put("description", character.description)
                 put("personality", character.personality); put("scenario", character.scenario)
                 put("first_mes", character.greeting); put("mes_example", character.examples)
-                put("avatar", "none"); put("data", character.cardData)
+                put("avatar", character.id); put("data", CharacterCards.cardData(character))
             })
             put("worldbook", character.book)
             put("storyId", story.id)

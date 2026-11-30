@@ -15,7 +15,9 @@ private class LocalReaderWebView(context: android.content.Context) : WebView(con
     var ready = false
     var latestHtml = ""
     var loadedHtml = ""
+    var previousText: String? = null
     var previousWasLive = false
+    var restoreOffset = 0
 
     fun updateDocument() {
         if (!ready) return
@@ -55,7 +57,7 @@ private class LocalReaderWebView(context: android.content.Context) : WebView(con
 internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes id: Int) = resources.openRawResource(id)
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: () -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null) {
+@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: (String) -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null, onGreeting: ((Int) -> Unit)? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val shim = remember(context) { runCatching { context.assets.open("tavern-bridge.js").bufferedReader().use { it.readText() } }.getOrDefault("") }
     val bridge = remember(bridgeJson, shim) {
@@ -72,9 +74,12 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
     val bridgeDraft by rememberUpdatedState(onBridgeDraft)
     val bridgeVariables by rememberUpdatedState(onBridgeVariables)
     val bridgeToast by rememberUpdatedState(onBridgeToast)
+    val greeting by rememberUpdatedState(onGreeting)
     val bridgeSlash by rememberUpdatedState(onBridgeSlash)
     AndroidView(modifier = modifier, factory = { context ->
         LocalReaderWebView(context).apply {
+            // A wrapping WebView lets Chromium measure CSS viewport heights against zero.
+            layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
             setBackgroundColor(AndroidColor.TRANSPARENT)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -99,6 +104,7 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                 @android.webkit.JavascriptInterface fun regenerate() { post { bridgeSend?.invoke("") } }
                 @android.webkit.JavascriptInterface fun writeVariables(value: String?) { val json = value.orEmpty(); if (json.length in 2..4_000_000) post { bridgeVariables?.invoke(json) } }
                 @android.webkit.JavascriptInterface fun toast(value: String?) { val text = value.orEmpty().take(300); post { bridgeToast?.invoke(text) } }
+                @android.webkit.JavascriptInterface fun selectGreeting(index: Int) { post { greeting?.invoke(index) } }
                 @android.webkit.JavascriptInterface fun slash(value: String?) { val text = value.orEmpty(); if (text.length in 2..100_000) post { bridgeSlash?.invoke(text) } }
             }, "MioHost")
             webChromeClient = object : WebChromeClient() {
@@ -107,19 +113,7 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
-                    (view as? LocalReaderWebView)?.apply { ready = true; if (latestHtml != loadedHtml) updateDocument() }
-                    if (view is LocalReaderWebView && view.latestHtml.contains("start-screen")) {
-                        // Card cinematic screens assume a fixed iframe height; the reader page is
-                        // content-sized, so anchor the screen in normal flow instead of hiding it.
-                        view.evaluateJavascript("""
-                            (function(){var e=document.getElementById('start-screen');if(!e)return;
-                            var h=Math.max(window.innerHeight||0,420);
-                            document.documentElement.style.height=h+'px';document.body.style.height=h+'px';document.body.style.overflow='auto';
-                            e.style.position='relative';e.style.top='auto';e.style.left='auto';e.style.transform='none';
-                            e.style.margin='12px auto';e.style.height='auto';e.style.maxHeight='none';e.style.minHeight='0';
-                            e.style.visibility='visible';e.style.opacity='1';})();
-                        """.trimIndent(), null)
-                    }
+                    (view as? LocalReaderWebView)?.apply { ready = true; if (restoreOffset > 0) { val offset = restoreOffset; restoreOffset = 0; postVisualStateCallback(0L, object : WebView.VisualStateCallback() { override fun onComplete(requestId: Long) { scrollTo(0, offset) } }) }; if (latestHtml != loadedHtml) updateDocument() }
                 }
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest): Boolean = request.url.toString().substringBefore('#') != view?.url?.substringBefore('#')
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
@@ -166,8 +160,17 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
             }
             setDownloadListener { _, _, _, _, _ -> }
             var longPressed = false
-            setOnLongClickListener { longPressed = true; longPress(); true }
-            var startX = 0f; var startY = 0f; var interactive = false; var dragged = false
+            setOnLongClickListener {
+                longPressed = true
+                evaluateJavascript("document.body.innerText") { json ->
+                    longPress(runCatching { org.json.JSONTokener(json).nextValue() as? String }.getOrNull().orEmpty())
+                }
+                true
+            }
+            var startX = 0f; var startY = 0f; var interactive = true; var dragged = false
+            var pendingTap = false
+            var gesture = 0L
+            var hitKnown = false
             val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
@@ -175,10 +178,19 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                         // A page can carry a card panel and still be swiped: ask the DOM what is under
                         // the finger instead of treating every bridged page as fully interactive, which
                         // used to disable page turning for every story that had a bridge.
-                        startX = event.x; startY = event.y; interactive = false; longPressed = false; dragged = false
+                        val thisGesture = ++gesture
+                        hitKnown = false; pendingTap = false
+                        startX = event.x; startY = event.y; interactive = true; longPressed = false; dragged = false
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                         val density = context.resources.displayMetrics.density
-                        evaluateJavascript("(function(){var e=document.elementFromPoint(${event.x / density},${event.y / density});return !!e && (!!e.closest('input,textarea,select,button,a,[onclick],[role=\"button\"],[data-no-page-swipe]') || getComputedStyle(e).touchAction==='none' || getComputedStyle(e).cursor==='pointer');})()") { interactive = it == "true" }
+                        evaluateJavascript("(function(){var e=document.elementFromPoint(${event.x / density},${event.y / density});return !!e && (!!e.closest('input,textarea,select,button,a,[onclick],[role=\"button\"],[data-no-page-swipe]') || getComputedStyle(e).touchAction==='none' || getComputedStyle(e).cursor==='pointer');})()") { hit ->
+                            if (thisGesture == gesture) {
+                                interactive = hit != "false"
+                                hitKnown = true
+                                if (pendingTap && !interactive) readingTap()
+                                pendingTap = false
+                            }
+                        }
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (abs(event.x - startX) > slop || abs(event.y - startY) > slop) dragged = true
@@ -192,11 +204,11 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                             flip(if (dx < 0) 1 else -1)
                             return@setOnTouchListener true
                         }
-                        if (!interactive && !dragged && !longPressed && event.eventTime - event.downTime < android.view.ViewConfiguration.getLongPressTimeout() && startX in (view.width * .2f)..(view.width * .8f)) {
-                            readingTap()
+                        if (!dragged && !longPressed && event.eventTime - event.downTime < android.view.ViewConfiguration.getLongPressTimeout() && startX in (view.width * .2f)..(view.width * .8f)) {
+                            if (!hitKnown) pendingTap = true else if (!interactive) readingTap()
                         }
                     }
-                    MotionEvent.ACTION_CANCEL -> view.parent?.requestDisallowInterceptTouchEvent(false)
+                    MotionEvent.ACTION_CANCEL -> { gesture++; pendingTap = false; view.parent?.requestDisallowInterceptTouchEvent(false) }
                 }
                 false
             }
@@ -204,7 +216,14 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
     }, update = { view ->
         val permissionsChanged = view.settings.blockNetworkLoads == allowRemote
         view.settings.blockNetworkLoads = !allowRemote
-        val reload = permissionsChanged || shouldReloadPage(view.latestHtml.isNotEmpty(), view.previousWasLive, live)
+        // Plain prose can finish in the existing DOM. Card scripts need a real page-load event.
+        val scriptDocument = text.contains("<script", ignoreCase = true) ||
+            Regex("(?im)^\\s*```(?:js|javascript|mjs|cjs)\\s*$").containsMatchIn(text)
+        val finishing = view.previousWasLive && !live
+        val newDocument = !live && !finishing && view.previousText != text
+        view.previousText = text
+        val reload = newDocument || permissionsChanged || shouldReloadPage(view.latestHtml.isNotEmpty(), view.previousWasLive && scriptDocument, live)
+        if (reload && view.previousWasLive && !live) view.restoreOffset = view.scrollY
         view.previousWasLive = live
         if (view.tag != html || reload) {
             view.tag = html
@@ -212,8 +231,7 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
             if (reload) {
                 view.ready = false
                 view.loadedHtml = html
-                val origin = scopeId.lowercase().filter { it.isLetterOrDigit() && it.code < 128 }.take(48).ifBlank { "preview" }
-                view.loadDataWithBaseURL("https://$origin.mio.local/page", html, "text/html", "utf-8", null)
+                view.loadDataWithBaseURL("${PortableBackup.readerOrigin(scopeId)}/page", html, "text/html", "utf-8", null)
             } else view.updateDocument()
         }
     }, onRelease = { view -> view.stopLoading(); view.destroy() })
