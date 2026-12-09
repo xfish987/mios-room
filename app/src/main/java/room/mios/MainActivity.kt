@@ -1,8 +1,6 @@
 package room.mios
 
 import androidx.compose.ui.input.nestedscroll.*
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -87,6 +85,28 @@ class MainActivity : ComponentActivity() {
     val ready by vm.ready.collectAsStateWithLifecycle()
     val notice by vm.notice.collectAsStateWithLifecycle()
     val running by vm.runningStory.collectAsStateWithLifecycle()
+    var exportChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportPending by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportContext = LocalContext.current
+    fun saveCard(uri: android.net.Uri?, png: Boolean) {
+        val id = exportPending
+        exportPending = null
+        if (uri != null && id != null) vm.action {
+            val card = vm.fullCharacter(data.characters.first { it.id == id })
+            withContext(Dispatchers.IO) { exportContext.writeCharacterCard(uri, card, png) }
+            vm.notice.value = "角色卡已导出"
+        }
+    }
+    val jsonCardWriter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { saveCard(it, false) }
+    val pngCardWriter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { saveCard(it, true) }
+    data.characters.firstOrNull { it.id == exportChoice }?.let { card ->
+        AlertDialog(onDismissRequest = { exportChoice = null }, title = { Text("导出角色卡") },
+            text = { Column {
+                Text("包含角色设定、开场白、角色世界书和正则。聊天记录不会导出。")
+                TextButton({ exportPending = card.id; exportChoice = null; jsonCardWriter.launch(card.name + ".json") }) { Text("导出 JSON") }
+                TextButton({ exportPending = card.id; exportChoice = null; pngCardWriter.launch(card.name + ".png") }) { Text("导出 Character Card V3 PNG") }
+            } }, confirmButton = { TextButton({ exportChoice = null }) { Text("取消") } })
+    }
     var cardsExpanded by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var route by rememberSaveable { mutableStateOf("") }
@@ -178,49 +198,53 @@ class MainActivity : ComponentActivity() {
                 route == "plugins" -> PluginManagerScreen(settings, vm) { route = "" }
                 route == "ai" -> ChannelSettings(settings, vm) { route = "" }
                 route == "parameters" -> SettingsEditor(route, settings, vm) { route = "" }
-                route == "presets" -> Page("预设", "默认预设用于新会话", { route = "" }, actions = { IconButton(onClick = { presetImport.launch(arrayOf("application/json", "text/*")) }) { Glyph("upload", "导入预设") }; IconButton(onClick = { preset = Preset(entries = defaultPreset().entries) }) { Glyph("plus", "新增预设") } }) {
+                route == "presets" -> Page("预设", "选择或管理提示词预设", { route = "" }, actions = { IconButton(onClick = { presetImport.launch(arrayOf("application/json", "text/*")) }) { Glyph("upload", "导入预设") }; IconButton(onClick = { preset = Preset(entries = defaultPreset().entries) }) { Glyph("plus", "新增预设") } }) {
                     items(data.presets, key = { it.id }) { p ->
-                        Surface(shape = RoundedCornerShape(18.dp), color = Color.White.copy(alpha = .9f)) {
+                        val selected = data.lastPresetId == p.id
+                        Surface(shape = RoundedCornerShape(18.dp)) {
                             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).clickable { preset = p }.padding(vertical = 14.dp)) {
+                                RadioButton(selected = selected, onClick = { vm.selectPreset(null, p.id) })
+                                Column(Modifier.weight(1f).clickable { vm.selectPreset(null, p.id) }.padding(vertical = 14.dp)) {
                                     Text(p.name, style = MaterialTheme.typography.titleMedium, color = Ink)
-                                    Text(listOfNotNull("默认".takeIf { data.defaultPresetId == p.id }, "${p.entries.size} 个条目", "${p.entries.count { PromptEngine.isOption(it) }} 个选项", "约 ${"%,d".format(PromptEngine.presetTokens(p))} tokens").joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted)
+                                    Text(listOfNotNull("最近选择".takeIf { selected }, "${p.entries.size} 个条目", "${p.entries.count { PromptEngine.isOption(it) }} 个选项", "约 ${"%,d".format(PromptEngine.presetTokens(p))} tokens").joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Muted)
                                 }
-                                PresetActions(p, data.rememberedOptions[p.id].orEmpty(), vm, data.defaultPresetId == p.id)
+                                IconButton(onClick = { preset = p }) { Glyph("edit", "编辑预设：${p.name}") }
+                                PresetActions(p, data.rememberedOptions[p.id].orEmpty(), vm)
                             }
                         }
                     }
                 }
+                route == "personas" && story != null -> PersonaPickerScreen(story, data, vm) { route = "" }
                 route == "personas" -> Page("用户角色", "这一次，你是谁？", { route = "" }, actions = { IconButton(onClick = { persona = Persona() }) { Glyph("plus", "新增用户角色") } }) {
                     items(data.personas, key = { it.id }) { p ->
-                        Column { Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { if (story != null) vm.updateStory(story.id) { it.copy(personaId = p.id) } else vm.activatePersona(p.id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = (story?.personaId ?: data.activePersonaId) == p.id, onClick = { if (story != null) vm.updateStory(story.id) { it.copy(personaId = p.id) } else vm.activatePersona(p.id) }); Avatar(p, 40); Spacer(Modifier.width(8.dp)); Text(if ((story?.personaId ?: data.activePersonaId) == p.id) "已激活 · ${p.name}" else p.name) }; MenuRow("people", "编辑 ${p.name}", p.description.ifBlank { "添加你的故事身份" }) { persona = p }; TextButton(enabled = data.personas.size > 1, onClick = { removingPersona = p }) { Text("删除身份") } }
+                        Column { Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { vm.activatePersona(p.id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = data.effectivePersonaId() == p.id, onClick = { vm.activatePersona(p.id) }); Avatar(p, 40); Spacer(Modifier.width(8.dp)); Text(if (data.effectivePersonaId() == p.id) "已激活 · ${p.name}" else p.name) }
+                            MenuRow("people", "编辑 ${p.name}", p.description.ifBlank { "添加你的故事身份" }) { persona = p }; TextButton(enabled = data.personas.size > 1, onClick = { removingPersona = p }) { Text("删除身份") } }
                     }
                     item { Note(if (story == null) "激活身份用于新故事。" else "选择身份后，返回即可继续当前会话。") }
                 }
-                route == "story" && story != null -> StorySettings(story, data, vm, onBack = { route = "" }, onDelete = { vm.deleteStory(story.id); storyId = null; route = "" })
-                story != null -> key(story.id) { ChatScreen(story, data, settings, vm, onBack = { storyId = null }, onPersonas = { route = "personas" }, onSettings = { route = "story" }, onOpenStory = { id -> vm.openStory(id) { storyId = it } }) }
-                tab == 0 -> HomeScreen(data, settings.homeHero, vm::saveHomeHero, onOpen = { id -> vm.openStory(id) { storyId = it } }, onNew = { tab = 1 }, onHideRecent = vm::hideRecent, onUnpin = { id -> vm.updateStory(id) { it.copy(pinned = false) } }, accent = settings.homeAppearance.accentColor(), onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
-                tab == 1 && avatarLibrary -> AvatarLibraryScreen(data, bundledCovers, onBack = { avatarLibrary = false }, onImport = { coverImport.launch(arrayOf("image/*")) }, onChoose = { image -> coverTarget?.let { target -> vm.saveCharacter(target.copy(avatarPng = image)) }; coverTarget = null; avatarLibrary = false }, onDelete = { image -> vm.updateData { it.copy(avatarLibrary = it.avatarLibrary - image, characters = it.characters.map { c -> if (c.avatarPng == image) c.copy(avatarPng = "") else c }) } })
-                tab == 1 -> ContactsScreen(data, bundledCovers, onDelete = { vm.deleteCharacters(setOf(it.id)) }, expanded = cardsExpanded, onToggleExpanded = { cardsExpanded = !cardsExpanded }, onImport = { cardImport.launch(arrayOf("application/json", "image/png", "application/octet-stream")) }, onEdit = { character = it }, onChat = { c -> val existing = data.latestStory(c.id); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c) { id -> storyId = id } }, onOpenChat = { c -> val existing = latestSession(data.stories, c.id, chat = true); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c, mode = "chat") { id -> storyId = id } }, onAvatarLibrary = { coverTarget = null; avatarLibrary = true }, onChooseCover = { c -> coverTarget = c; avatarLibrary = true }, onReorder = { order -> vm.updateData { it.copy(characterOrder = order) } }, onUpdate = { change -> vm.updateData(change) }, onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
+                story != null -> key(story.id) { ChatScreen(story, data, settings, vm, onBack = { storyId = null }, onPersonas = { route = "personas" }, onOpenStory = { id -> vm.openStory(id) { storyId = it } }) }
+                tab == 0 -> HomeScreen(data, settings.homeHero, vm::saveHomeHero, onExportCard = { exportChoice = it }, loadCharacter = vm::fullCharacter, onOpen = { id -> vm.openStory(id) { storyId = it } }, onNew = { tab = 1 }, onHideRecent = vm::hideRecent, onUnpin = { id -> vm.updateStory(id) { it.copy(pinned = false) } }, accent = settings.homeAppearance.accentColor(), onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
+                tab == 1 && avatarLibrary -> AvatarLibraryScreen(data, bundledCovers, onBack = { avatarLibrary = false }, onImport = { coverImport.launch(arrayOf("image/*")) }, onChoose = { image -> coverTarget?.let { target -> vm.setCardCover(target.id, image) }; coverTarget = null; avatarLibrary = false }, onDelete = { image -> vm.removeCover(image) })
+                tab == 1 -> ContactsScreen(data, bundledCovers, onExportCard = { exportChoice = it }, loadCharacter = vm::fullCharacter, onDelete = { vm.deleteCharacters(setOf(it.id)) }, expanded = cardsExpanded, onToggleExpanded = { cardsExpanded = !cardsExpanded }, onImport = { cardImport.launch(arrayOf("application/json", "image/png", "application/octet-stream")) }, onEdit = { selected -> vm.action { character = vm.fullCharacter(selected) } }, onChat = { c -> val existing = data.latestStory(c.id); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c) { id -> storyId = id } }, onOpenChat = { c -> val existing = latestSession(data.stories, c.id, chat = true); if (existing != null) vm.openStory(existing.id) { storyId = it } else vm.newStory(c, mode = "chat") { id -> storyId = id } }, onAvatarLibrary = { coverTarget = null; avatarLibrary = true }, onChooseCover = { c -> coverTarget = c; avatarLibrary = true }, onReorder = { order -> vm.updateData { it.copy(characterOrder = order) } }, onUpdate = { change -> vm.updateData(change) }, onStartChat = { c -> vm.newStory(c, mode = "chat", open = { storyId = it }) })
                 else -> SettingsHome(onOpen = { route = it }, onExport = { baiduExport = false; backupPassword = ""; exportPrompt = true }, onCloud = { baiduExport = true; backupPassword = ""; exportPrompt = true }, onImport = { import.launch(arrayOf("application/json", "application/zip", "application/octet-stream")) })
             }
         }
     }
     }
-    character?.let { c -> CharacterEditor(c, onCopyGlobal = vm::copyGlobalBook, onClose = { character = null }, onSave = { vm.saveCharacter(it); character = null }) }
+    character?.let { c -> CharacterEditor(c, generateOpening = vm::generateOpening, onCopyGlobal = vm::copyGlobalBook, onClose = { character = null }, onSave = { vm.saveCharacter(it); character = null }) }
     removingPersona?.let { p ->
         AlertDialog(onDismissRequest = { removingPersona = null }, title = { Text("删除「${p.name}」？") }, text = { Text("使用此身份的会话将切换到其他身份。") },
             confirmButton = { TextButton(onClick = {
                 vm.updateData { d ->
                     val keep = d.personas.filterNot { it.id == p.id }
                     val next = keep.firstOrNull { it.id == d.activePersonaId } ?: keep.first()
-                    d.copy(personas = keep, activePersonaId = next.id, stories = d.stories.map { if (it.personaId == p.id) it.copy(personaId = next.id) else it })
+                    d.copy(personas = keep, activePersonaId = next.id, personaBindings = d.personaBindings.filterValues { it != p.id }, stories = d.stories.map { if (it.personaId == p.id) it.copy(personaId = next.id) else it })
                 }
                 removingPersona = null
             }) { Text("删除") } }, dismissButton = { TextButton(onClick = { removingPersona = null }) { Text("取消") } })
     }
     persona?.let { p -> PersonaEditor(p, onClose = { persona = null }, onSave = { vm.savePersona(it); persona = null }) }
-    preset?.let { p -> PresetEditor(p, onClose = { preset = null }, onSave = { vm.savePreset(it); preset = null }) }
+    preset?.let { p -> PresetEditor(p, data.favoritePrompts, vm::toggleFavoritePrompt, vm::editFavoritePrompt, onClose = { preset = null }, onSave = { vm.savePreset(it); preset = null }) }
     savedBackup?.let { uri ->
         AlertDialog(onDismissRequest = { savedBackup = null }, title = { Text("备份已保存") },
             text = { Text("可将这份 ZIP 上传到自己的网盘。若列表里没有百度网盘，请在网盘中选择刚保存的文件上传。上传进度以网盘为准。") },
@@ -280,14 +304,13 @@ class MainActivity : ComponentActivity() {
 }
 @Composable fun Note(text: String) { Text(text, style = MaterialTheme.typography.bodyMedium, color = Muted, modifier = Modifier.padding(vertical = 8.dp)) }
 
-@Composable private fun RosterSearchField(query: String, onQuery: (String) -> Unit, focus: FocusRequester, onClose: () -> Unit, modifier: Modifier = Modifier) {
+@Composable private fun RosterSearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier) {
     OutlinedTextField(value = query, onValueChange = onQuery, singleLine = true,
         placeholder = { Text("寻找房间里的伙伴", fontSize = 14.sp) },
-        leadingIcon = { Glyph("search", "搜索角色", tint = Mauve.copy(alpha = .65f)) },
         shape = RoundedCornerShape(24.dp),
         colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color(0x65FFFAFF), focusedContainerColor = Color(0x99FFFAFF), unfocusedBorderColor = Color.White.copy(alpha = .9f), focusedBorderColor = Mauve.copy(alpha = .4f), focusedTextColor = Ink, unfocusedTextColor = Ink),
-        modifier = modifier.focusRequester(focus),
-        trailingIcon = { IconButton(onClick = onClose) { Glyph("check", "完成搜索") } })
+        modifier = modifier,
+        trailingIcon = if (query.isEmpty()) null else { { IconButton(onClick = { onQuery("") }) { Glyph("close", "清空搜索") } } })
 }
 
 @Composable private fun RosterTab(label: String, count: Int, active: Boolean, onClick: () -> Unit) {
@@ -326,10 +349,30 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable private fun rememberCharacterCover(character: Character, loadCharacter: suspend (Character) -> Character): androidx.compose.ui.graphics.ImageBitmap? {
+    return key(character.id, character.directoryRevision, character.avatarPng) {
+        produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+            value = withContext(Dispatchers.IO) {
+                val image = loadCharacter(character).avatarPng
+                val bytes = runCatching { java.util.Base64.getDecoder().decode(image) }.getOrNull()
+                bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            }
+        }.value
+    }
+}
+
+@Composable private fun CoverAvatar(character: Character, size: Int, bitmap: androidx.compose.ui.graphics.ImageBitmap?) {
+    if (bitmap != null) {
+        Image(bitmap, character.name, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+    } else {
+        Avatar(character.copy(avatarPng = ""), size)
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun HomeScreen(data: AppData, hero: HomeHeroPreferences, onHeroSave: (HomeHeroPreferences) -> Unit, onOpen: (String) -> Unit, onNew: () -> Unit, onUnpin: (String) -> Unit, onHideRecent: (Story) -> Unit, onStartChat: (Character) -> Unit = {}, accent: Color = Mauve) {
+@Composable fun HomeScreen(data: AppData, hero: HomeHeroPreferences, onHeroSave: (HomeHeroPreferences) -> Unit, onOpen: (String) -> Unit, onNew: () -> Unit, onUnpin: (String) -> Unit, onHideRecent: (Story) -> Unit, onStartChat: (Character) -> Unit = {}, accent: Color = Mauve, loadCharacter: suspend (Character) -> Character = { it }, onExportCard: (String) -> Unit = {}) {
     var chatPicker by remember { mutableStateOf(false) }
     androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides Color(0xFF50335F)) {
+    var menuStory by remember { mutableStateOf<Story?>(null) }
     var removeCard by remember { mutableStateOf<Story?>(null) }
     val visible = remember(data.characters, data.stories) {
         val characters = data.characters.associateBy { it.id }
@@ -344,6 +387,13 @@ class MainActivity : ComponentActivity() {
     }
     val chats = visible.filter { it.mode == "chat" }
     val recent = visible.filter { it.mode != "chat" }.sortedByDescending { it.pinned }
+    menuStory?.let { story ->
+        AlertDialog(onDismissRequest = { menuStory = null }, title = { Text("角色操作") },
+            text = { Column {
+                TextButton({ menuStory = null; onExportCard(story.characterId) }) { Text("导出角色卡") }
+                TextButton({ menuStory = null; removeCard = story }) { Text("从最近列表移除") }
+            } }, confirmButton = { TextButton({ menuStory = null }) { Text("取消") } })
+    }
     removeCard?.let { story ->
         AlertDialog(onDismissRequest = { removeCard = null }, title = { Text("从最近列表移除？") },
             text = { Text("会话记录会保留。下次打开该角色的会话，卡片会再次出现。") },
@@ -361,16 +411,15 @@ class MainActivity : ComponentActivity() {
             HorizontalPager(state = pager, modifier = Modifier.testTag("recent-stories"), pageSpacing = 12.dp, verticalAlignment = Alignment.Top, key = { recent[it].id }) { page ->
             val story = recent[page]
             val character = data.characters.first { it.id == story.characterId }
-            val portrait = character
-            val coverBitmap = remember(portrait.avatarPng) { runCatching { val bytes = java.util.Base64.getDecoder().decode(portrait.avatarPng); android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
-            Surface(modifier = Modifier.combinedClickable(onClick = { onOpen(story.id) }, onLongClick = { removeCard = story }), shape = RoundedCornerShape(22.dp), color = Color(0x70F8F5FF), border = BorderStroke(.6.dp, Color.White.copy(alpha = .65f))) {
+            val coverBitmap = rememberCharacterCover(character, loadCharacter)
+            Surface(modifier = Modifier.combinedClickable(onClick = { onOpen(story.id) }, onLongClick = { menuStory = story }), shape = RoundedCornerShape(22.dp), color = Color(0x70F8F5FF), border = BorderStroke(.6.dp, Color.White.copy(alpha = .65f))) {
                 Column(Modifier.fillMaxWidth().padding(7.dp)) {
                     Box(Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(topStart = 17.dp, topEnd = 17.dp))) {
                         coverBitmap?.let { androidx.compose.foundation.Image(it, character.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x36503A64)))))
                     }
                     Row(Modifier.padding(start = 8.dp, end = 8.dp).offset(y = (-13).dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.border(3.dp, Color(0xCCF9F5FF), CircleShape).padding(3.dp)) { Avatar(portrait, 58) }
+                        Box(Modifier.border(3.dp, Color(0xCCF9F5FF), CircleShape).padding(3.dp)) { CoverAvatar(character, 58, coverBitmap) }
                         Column(Modifier.weight(1f).padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Text(character.name, fontSize = 16.sp, fontFamily = RoomSerif, color = Color(0xFF50335F)); if (story.pinned) Text("置顶", fontSize = 9.sp, color = accent) }
                             Text(story.title, fontSize = 13.sp, color = Color(0xFF654573), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -413,7 +462,7 @@ class MainActivity : ComponentActivity() {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("最近聊天", fontFamily = RoomSerif, fontSize = 22.sp, color = Ink)
+                    Image(androidx.compose.ui.res.painterResource(R.drawable.recent_chats_title), "最近聊天", Modifier.width(88.dp).height(32.dp), contentScale = ContentScale.Fit)
                     Surface(shape = CircleShape, color = accent.copy(alpha = .16f)) { Text("${chats.size} 段对话", modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 11.sp, color = accent) }
                 }
                 IconButton(onClick = { chatPicker = true }) { Glyph("plus", "开始聊天") }
@@ -424,9 +473,9 @@ class MainActivity : ComponentActivity() {
                 chats.take(12).forEach { s ->
                     val c = data.characters.first { it.id == s.characterId }
                     val preview = s.messages.lastOrNull()?.let { ChatBubbles.preview(it.text) }?.ifBlank { null } ?: "还没有消息"
-                    Surface(shape = RoundedCornerShape(20.dp), color = Color(0xB3FFFFFF), border = BorderStroke(.6.dp, Color.White.copy(alpha = .9f)), modifier = Modifier.width(236.dp).combinedClickable(onClick = { onOpen(s.id) }, onLongClick = { removeCard = s })) {
+                    Surface(shape = RoundedCornerShape(20.dp), color = Color(0xB3FFFFFF), border = BorderStroke(.6.dp, Color.White.copy(alpha = .9f)), modifier = Modifier.width(236.dp).combinedClickable(onClick = { onOpen(s.id) }, onLongClick = { menuStory = s })) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Avatar(c, 40)
+                            CoverAvatar(c, 40, rememberCharacterCover(c, loadCharacter))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(c.name, fontFamily = RoomSerif, fontSize = 15.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(preview, fontSize = 11.sp, lineHeight = 16.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -445,7 +494,7 @@ class MainActivity : ComponentActivity() {
             Text("和谁聊天", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 4.dp))
             Note("「聊天角色」是专门为聊天模式准备的角色。聊天会话会自动使用 Meowssiah 预设并开启聊天格式。")
             val chatCards = data.characters.filter { it.chatCharacter }
-            val otherCards = data.characters.filterNot { it.chatCharacter }
+            val otherCards = data.characters.filterNot { it.chatCharacter || it.id == RETIRED_DAYAN }
             if (chatCards.isNotEmpty()) {
                 Text("聊天角色", color = accent, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
                 chatCards.forEach { c -> MenuRow("chat", c.name, c.personality.ifBlank { "开始一段聊天" }) { chatPicker = false; onStartChat(c) } }
@@ -458,22 +507,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ContactsScreen(data: AppData, bundledCovers: List<String>, onDelete: (Character) -> Unit = {}, expanded: Boolean, onToggleExpanded: () -> Unit, onImport: () -> Unit, onEdit: (Character) -> Unit, onChat: (Character) -> Unit, onOpenChat: (Character) -> Unit, onAvatarLibrary: () -> Unit, onChooseCover: (Character) -> Unit, onReorder: (List<String>) -> Unit, onUpdate: ((AppData) -> AppData) -> Unit, onStartChat: (Character) -> Unit = {}) {
+@Composable fun ContactsScreen(data: AppData, bundledCovers: List<String>, onDelete: (Character) -> Unit = {}, expanded: Boolean, onToggleExpanded: () -> Unit, onImport: () -> Unit, onEdit: (Character) -> Unit, onChat: (Character) -> Unit, onOpenChat: (Character) -> Unit, onAvatarLibrary: () -> Unit, onChooseCover: (Character) -> Unit, onReorder: (List<String>) -> Unit, onUpdate: ((AppData) -> AppData) -> Unit, onStartChat: (Character) -> Unit = {}, loadCharacter: suspend (Character) -> Character = { it }, onExportCard: (String) -> Unit = {}) {
     var filter by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var roster by rememberSaveable { mutableStateOf("all") }
     var dockSheet by remember { mutableStateOf(false) }
-    var searching by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     var compactMenu by remember { mutableStateOf(false) }
-    var compactSearch by rememberSaveable { mutableStateOf(false) }
     var compactTags by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
     val threshold = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
-    val scroll = remember(expanded, threshold, compactSearch) {
+    val scroll = remember(expanded, threshold) {
         object : NestedScrollConnection {
             var distance = 0f
+            var exited = false
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (!expanded && source == NestedScrollSource.UserInput) {
                     distance = (distance - available.y).coerceAtLeast(0f)
@@ -481,6 +528,15 @@ class MainActivity : ComponentActivity() {
                         distance = 0f
                         onToggleExpanded()
                     }
+                }
+                return Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (expanded && !exited && consumed.y + available.y > 0f && !grid.canScrollBackward) {
+                    exited = true
+                    compactMenu = false
+                    compactTags = false
+                    onToggleExpanded()
                 }
                 return Offset.Zero
             }
@@ -502,8 +558,9 @@ class MainActivity : ComponentActivity() {
     var batchMenu by remember { mutableStateOf(false) }
     var sortMode by remember(data.characterSort) { mutableStateOf(data.characterSort) }
     val haptics = LocalHapticFeedback.current
-    val chatCharacters = data.characters.filter { it.chatCharacter }
-    val rosterCharacters = if (roster == "chat") chatCharacters else data.characters
+    val (chatCharacters, roleplayCharacters) = data.characters.filterNot { it.id == RETIRED_DAYAN }.partition { it.chatCharacter }
+    var showCounts by rememberSaveable { mutableStateOf(false) }
+    val rosterCharacters = if (roster == "chat") chatCharacters else roleplayCharacters
     val allTags = listOf("男性向", "女性向")
     val ordered = when (sortMode) {
         "name" -> rosterCharacters.sortedBy { it.name.lowercase() }
@@ -511,13 +568,11 @@ class MainActivity : ComponentActivity() {
         else -> rosterCharacters.reversed()
     }.filter { (filter.isBlank() || filter in it.tags) && (query.isBlank() || listOf(it.name, it.description, it.personality, it.tags.joinToString(" ")).any { value -> value.contains(query.trim(), ignoreCase = true) }) }
     fun leaveCompact() {
-        compactSearch = false
         compactMenu = false
         compactTags = false
         onToggleExpanded()
     }
-    BackHandler(expanded) { if (compactSearch) compactSearch = false else leaveCompact() }
-    BackHandler(!expanded && searching) { searching = false }
+    BackHandler(expanded) { leaveCompact() }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         if (!expanded) {
@@ -532,30 +587,28 @@ class MainActivity : ComponentActivity() {
             }) {
                 Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Characters", fontFamily = RoomSerif, fontSize = 33.sp, lineHeight = 40.sp, color = Ink)
-                        Text(
-                            if (roster == "chat") "聊天角色 · ${chatCharacters.size}" else "房间里的同伴 · ${data.characters.size}",
-                            fontSize = 11.sp, color = Muted, letterSpacing = .7.sp,
-                            modifier = Modifier.padding(top = 1.dp, bottom = 4.dp)
+                        androidx.compose.foundation.Image(
+                            androidx.compose.ui.res.painterResource(R.drawable.charactor_logo),
+                            "CHARACTOR",
+                            Modifier.size(120.dp, 48.dp).clickable(
+                                onClickLabel = if (showCounts) "收起角色数量" else "查看角色数量"
+                            ) { showCounts = !showCounts },
                         )
-                    }
-                    IconButton(onClick = { searching = !searching }) {
-                        Glyph("search", "搜索角色", tint = if (query.isNotBlank() || filter.isNotBlank()) Mauve else Ink)
+                        if (showCounts) Text("总角色 ${roleplayCharacters.size + chatCharacters.size} · 角色扮演卡 ${roleplayCharacters.size} · 聊天角色 ${chatCharacters.size}", fontSize = 12.sp, color = Muted)
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    RosterTab("ALL", data.characters.size, roster == "all") {
+                    RosterTab("角色扮演", roleplayCharacters.size, roster == "all") {
                         if (roster != "all") { roster = "all"; filter = ""; selected = emptySet() }
                     }
-                    RosterTab("CHAT", chatCharacters.size, roster == "chat") {
+                    RosterTab("聊天模式", chatCharacters.size, roster == "chat") {
                         if (roster != "chat") { roster = "chat"; filter = ""; selected = emptySet() }
                     }
                 }
             }
         }
-        if (!expanded && searching) {
-            LaunchedEffect(searching) { focus.requestFocus() }
-            RosterSearchField(query, { query = it }, focus, { searching = false }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+        if (!expanded) {
+            RosterSearchField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     (listOf("" to "全部 ${rosterCharacters.size}", "收藏" to "收藏") + allTags.filterNot { it == "收藏" }.map { it to it }).forEach { (tag, label) ->
@@ -565,10 +618,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-        if (expanded && compactSearch) {
-            LaunchedEffect(compactSearch) { focus.requestFocus() }
-            RosterSearchField(query, { query = it }, focus, { compactSearch = false }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
         }
         if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("已选 ${selected.size} 位", color = Mauve, modifier = Modifier.weight(1f))
@@ -585,7 +634,6 @@ class MainActivity : ComponentActivity() {
         }
         LazyVerticalGrid(GridCells.Fixed(if (roster == "chat") 1 else 2), Modifier.fillMaxSize().testTag("character-grid").nestedScroll(scroll), state = grid, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = if (expanded) 80.dp else 108.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(if (roster == "chat") 0.dp else 14.dp)) {
             gridItems(ordered, key = { it.id }) { c ->
-                val image = c.avatarPng
                 val interaction = remember(c.id) { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
                 val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) .975f else 1f, label = "card-scale")
@@ -609,7 +657,7 @@ class MainActivity : ComponentActivity() {
                             })) {
                         Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 14.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c, 44)
+                            CoverAvatar(c, 44, rememberCharacterCover(c, loadCharacter))
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(c.name, color = Ink, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -641,7 +689,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Column(Modifier.padding(6.dp)) {
                             Box(Modifier.fillMaxWidth().aspectRatio(.92f).clip(RoundedCornerShape(19.dp))) {
-                                val bmp = remember(image) { if (image.isBlank()) null else runCatching { val bytes = java.util.Base64.getDecoder().decode(image); android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+                                val bmp = rememberCharacterCover(c, loadCharacter)
                                 if (bmp != null) androidx.compose.foundation.Image(bmp, c.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                 else Box(Modifier.fillMaxSize().background(listOf(Lilac, Sage, Blush)[c.tint.mod(3)]), contentAlignment = Alignment.Center) {
                                     Text(c.initials.ifBlank { c.name.take(1) }, fontFamily = RoomSerif, fontSize = 46.sp, color = Mauve)
@@ -689,7 +737,6 @@ class MainActivity : ComponentActivity() {
                 IconButton(onClick = { compactMenu = true }) { Glyph("more", "角色工具", tint = Mauve) }
             }
             DropdownMenu(expanded = compactMenu, onDismissRequest = { compactMenu = false }) {
-                DropdownMenuItem(text = { Text("搜索角色") }, leadingIcon = { Glyph("search") }, onClick = { compactMenu = false; compactSearch = true })
                 DropdownMenuItem(text = { Text(if (filter.isBlank()) "筛选标签" else "筛选标签 · $filter") }, leadingIcon = { Glyph("sliders") }, onClick = { compactMenu = false; compactTags = true })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text(if (roster == "chat") "新建聊天角色卡" else "新建角色卡") }, leadingIcon = { Glyph("plus") }, onClick = { compactMenu = false; onEdit(Character(chatCharacter = roster == "chat")) })
@@ -732,7 +779,7 @@ class MainActivity : ComponentActivity() {
         ModalBottomSheet(onDismissRequest = { menuFor = null }, containerColor = Color(0xFFFCF8FE), sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 14.dp)) {
-                    Avatar(c, 52)
+                    CoverAvatar(c, 52, rememberCharacterCover(c, loadCharacter))
                     Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(c.name, fontFamily = RoomSerif, fontSize = 21.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(c.description.ifBlank { c.personality }.ifBlank { "还没有简介" }, fontSize = 12.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -741,6 +788,7 @@ class MainActivity : ComponentActivity() {
                 }
                 SheetAction("chat", "开始聊天") { menuFor = null; onStartChat(c) }
                 SheetAction("edit", "编辑角色") { menuFor = null; onEdit(c) }
+                SheetAction("image", "导出角色卡") { menuFor = null; onExportCard(c.id) }
                 SheetAction("image", "更换封面") { menuFor = null; onChooseCover(c) }
                 SheetAction(if ("收藏" in c.tags) "bookmarkFilled" else "bookmark", if ("收藏" in c.tags) "取消收藏" else "加入收藏") {
                     onUpdate { d -> d.copy(characters = d.characters.map { if (it.id == c.id) it.copy(tags = if ("收藏" in it.tags) it.tags - "收藏" else it.tags + "收藏") else it }) }
@@ -777,7 +825,7 @@ class MainActivity : ComponentActivity() {
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     bmp?.let { androidx.compose.foundation.Image(it, "封面预览", Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop) }
-                    Column(Modifier.weight(1f).clickable { onChoose(image) }) { Text(if (image in bundledCovers) "预设封面" else "导入封面", fontSize = 15.sp); Text("点击应用 · ${data.characters.count { it.avatarPng == image }} 位使用", fontSize = 12.sp, color = Muted) }
+                    Column(Modifier.weight(1f).clickable { onChoose(image) }) { Text(if (image in bundledCovers) "预设封面" else "导入封面", fontSize = 15.sp); Text("点击应用 · ${data.characters.count { if (it.directoryOnly) it.directoryAvatarHash == image.hashCode() else it.avatarPng == image }} 位使用", fontSize = 12.sp, color = Muted) }
                     IconButton(onClick = { onChoose(image) }) { Glyph("check", "应用这张封面") }
                     if (image !in bundledCovers) IconButton(onClick = { deleting = image }) { Glyph("delete", "删除图片") }
                 }

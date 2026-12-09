@@ -1,5 +1,10 @@
 package room.mios
 
+private val mioBodyHeading = Regex("""(?im)^\s*###\s*Main Response[ \t]*\r?\n*""")
+internal fun String.isMioReviewPreset() = this == BUNDLED_CHOCOCHIP_ID || this == "mio-moon-cheese"
+internal fun mioReplyBody(text: String, presetId: String): String =
+    if (!presetId.isMioReviewPreset()) text else mioBodyHeading.find(text)?.let { text.substring(it.range.last + 1) }.orEmpty()
+
 /** Display-only preset regexes for one message; chat bubbles and reader pages must both run them. */
 fun displayMessageText(message: Message, raw: String, index: Int, lastIndex: Int, preset: Preset, displayPresets: List<Preset>, character: Character, persona: Persona?): String {
     val messageScripts = displayPresets.firstOrNull { it.id == message.displayPresetId }?.regexScripts ?: preset.regexScripts

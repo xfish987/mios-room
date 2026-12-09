@@ -38,14 +38,77 @@ internal fun shouldReloadPage(loadedOnce: Boolean, previousWasLive: Boolean, liv
 
 /** Local typography and an opt-in HTTPS policy for card resources and ES modules. */
 object ReaderDocument {
-    private val extensions: List<Extension> = listOf(TablesExtension.create(), StrikethroughExtension.create())
-    private val parser = Parser.builder().extensions(extensions).build()
+    private val extensions: List<Extension> = listOf(TablesExtension.create(), StrikethroughExtension.builder().requireTwoTildes(true).build())
+    private val proseItalic = object : org.commonmark.parser.beta.InlineContentParserFactory {
+        override fun getTriggerCharacters() = setOf('*')
+        override fun create() = org.commonmark.parser.beta.InlineContentParser { state ->
+            val scan = state.scanner()
+            val start = scan.position()
+            scan.next()
+            val content = scan.position()
+            while (scan.hasNext() && scan.peek() !in "*\n\\`[]<>_~") scan.next()
+            val literal = scan.getSource(content, scan.position()).content
+            if (literal.isNotBlank() && !literal.first().isWhitespace() &&
+                literal.last() in "。！？；，：……”」" && scan.next('*') &&
+                scan.peekCodePoint() in 0x3400..0x9fff) {
+                val em = org.commonmark.node.Emphasis("*")
+                em.appendChild(org.commonmark.node.Text(literal))
+                org.commonmark.parser.beta.ParsedInline.of(em, scan.position())
+            } else {
+                scan.setPosition(start)
+                org.commonmark.parser.beta.ParsedInline.none()
+            }
+        }
+    }
+    private fun parserBuilder() = Parser.builder().extensions(extensions).customInlineContentParserFactory(proseItalic)
+    private val parser = parserBuilder().build()
+    private val wrapperParser = parserBuilder().customBlockParserFactory(CardWrapperTag).build()
     private val renderer = HtmlRenderer.builder().extensions(extensions).softbreak("<br>").nodeRendererFactory { context -> EmbeddedCodeRenderer(context) }.build()
 
-    fun html(text: String, profile: ReadingProfile, bridgeScript: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), frameSources: String = "'none'", bodyHtml: String = ""): String {
+    private val sceneStamp = Regex("""\[(\d{4})\|(\d{1,2})\|(\d{1,2})\|([一二三四五六日天])\|(\d{1,2}:\d{2})\|([^|\]\r\n]+)\]""")
+
+    private fun renderSceneTimes(body: Element) {
+        for (tag in body.select("time")) {
+            if (tag.attributesSize() != 0 || tag.childrenSize() != 0 ||
+                tag.parents().any { it.normalName() in setOf("pre", "code", "details", "aside", "template") }) continue
+            val match = sceneStamp.matchEntire(tag.text().trim()) ?: continue
+            val (year, month, day, weekday, clock, place) = match.destructured
+            tag.addClass("room-scene-time").empty()
+            tag.appendElement("span").text("${year}年${month}月${day}日（周${weekday}） $clock")
+            tag.appendElement("span").text(place)
+        }
+    }
+
+    fun html(text: String, profile: ReadingProfile, bridgeScript: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), frameSources: String = "'none'", bodyHtml: String = "", cardUi: Boolean = true): String {
         val localStyles = """https://cdnjs.cloudflare.com/ajax/libs/font-awesome/[\d.]+/css/all\.min\.css""".toRegex()
         val source = localStyles.replace(text, "https://mio.local/assets/fontawesome/css/all.min.css")
-        val document = Jsoup.parse(renderer.render(parser.parse(source)))
+        val root = (if (cardUi) wrapperParser else parser).parse(source)
+        // In story prose a source newline starts a paragraph. Leave nested Markdown intact.
+        val paragraphs = generateSequence(root.firstChild) { it.next }.filterIsInstance<org.commonmark.node.Paragraph>().toList()
+        for (paragraph in paragraphs) {
+            var current = paragraph
+            val children = generateSequence(paragraph.firstChild) { it.next }.toList()
+            for (child in children) {
+                if (child is org.commonmark.node.SoftLineBreak) {
+                    child.unlink()
+                    val next = org.commonmark.node.Paragraph()
+                    current.insertAfter(next)
+                    current = next
+                } else if (current !== paragraph) current.appendChild(child)
+            }
+        }
+        val document = Jsoup.parse(renderer.render(root))
+        for (summary in document.select("summary")) {
+            val title = summary.childNodes().singleOrNull() as? TextNode ?: continue
+            val raw = title.wholeText
+            if (raw.startsWith("**") && raw.endsWith("**")) {
+                val para = parser.parse(raw).firstChild as? org.commonmark.node.Paragraph ?: continue
+                val bold = para.firstChild as? org.commonmark.node.StrongEmphasis ?: continue
+                val label = bold.firstChild as? org.commonmark.node.Text ?: continue
+                if (bold.next == null && label.next == null) title.replaceWith(Element("strong").text(label.literal))
+            }
+        }
+        if (cardUi) renderSceneTimes(document.body())
         for (heading in document.select("h2")) {
             val prefix = heading.childNodes().firstOrNull() as? TextNode ?: continue
             if (prefix.wholeText.trim() == "#" && heading.childNodeSize() == 2 &&
@@ -65,19 +128,24 @@ object ReaderDocument {
                 override fun head(node: org.jsoup.nodes.Node, depth: Int) { if (node is TextNode) nodes += node }
                 override fun tail(node: org.jsoup.nodes.Node, depth: Int) = Unit
             }, document.body())
-            var dialogue = false
+            var closingQuote: Char? = null
             nodes.forEach { node ->
                 val parent = node.parent() as? Element ?: return@forEach
                 val ancestors = listOf(parent) + parent.parents()
                 if (ancestors.any { it.normalName() in setOf("pre", "code", "script", "style", "textarea") || it.normalName() in uiTags }) return@forEach
                 val parts = mutableListOf<org.jsoup.nodes.Node>()
                 var run = StringBuilder()
-                var runDialogue = dialogue
+                var runDialogue = closingQuote != null
                 fun flush() { if (run.isNotEmpty()) { parts += if (runDialogue) Element("span").addClass("room-dialogue").text(run.toString()) else TextNode(run.toString()); run = StringBuilder() } }
                 node.wholeText.forEach { char ->
-                    if (char == '“' && !dialogue) { flush(); dialogue = true; runDialogue = true }
+                    val closes = char == closingQuote
+                    if (closingQuote == null && char in "“「\"") {
+                        flush()
+                        closingQuote = when (char) { '“' -> '”'; '「' -> '」'; else -> char }
+                        runDialogue = true
+                    }
                     run.append(char)
-                    if (char == '”' && dialogue) { flush(); dialogue = false; runDialogue = false }
+                    if (closes) { flush(); closingQuote = null; runDialogue = false }
                 }
                 flush()
                 parts.forEach { node.before(it) }; node.remove()
@@ -98,9 +166,11 @@ object ReaderDocument {
             @font-face{font-family:RoomReader;src:url('https://mio.local/font/heavy');font-weight:800 900;}
         """ else if (profile.fontId != "sans") "@font-face{font-family:RoomReader;src:url('https://mio.local/font/custom');font-weight:100 900;}" else ""
         val typography = baseTypography(profile, family) + """
+            time.room-scene-time{display:grid;gap:.3em;margin:.8em 0;padding:.65em .85em;border-inline-start:3px solid #b6a3be;background:rgba(237,231,241,.75);border-radius:.35em;text-indent:0;font-size:.9em;line-height:1.45;overflow-wrap:anywhere;}
             .room-dialogue{color:${profile.dialogueColor};font-weight:${profile.dialogueWeight};}
             em,i{color:${profile.italicColor};font-weight:${profile.italicWeight};}
             strong,b{color:${profile.boldColor};font-weight:${profile.boldWeight};}
+            em strong,strong em{font-style:italic;font-weight:${profile.boldWeight};text-decoration:none;}
             h1,h2,h3,h4,h5,h6{line-height:1.5;margin:1em 0 .65em;text-indent:0;font-weight:${profile.boldWeight};}
             h1{font-size:1.65em;} h2{font-size:1.45em;} h3{font-size:1.25em;} h4{font-size:1.1em;} h5,h6{font-size:1em;}
             h1 em,h2 em,h3 em,h4 em,h5 em,h6 em{font-style:italic;}

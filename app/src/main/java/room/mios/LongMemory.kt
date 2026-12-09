@@ -81,7 +81,7 @@ object LongMemory {
         val archive = archiveId(story)
         val covered = data.memorySegments.filter { it.archiveId.ifBlank { it.storyId } == archive && it.status != "stale" }.flatMap { it.sources }.map { it.id to it.hash }.toSet()
         val uncovered = eligible.filter { source(it).let { s -> (s.id to s.hash) !in covered } }
-        if (!force && uncovered.sumOf { it.text.length } < config.memoryChunkChars) return data
+        if (!force && uncovered.sumOf { it.historyText().length } < config.memoryChunkChars) return data
         val segments = data.memorySegments.toMutableList(); val memories = data.memories.toMutableList()
         var text = StringBuilder(); val sources = mutableListOf<MemorySource>(); var chunkStart = 0
         fun flush() {
@@ -100,19 +100,20 @@ object LongMemory {
         }
         uncovered.forEach { message ->
             val snapshot = source(message, story.messages.indexOf(message))
+            val history = message.historyText()
             val speaker = message.speakerName.ifBlank { if (message.role == "user") data.personas.find { it.id == story.personaId }?.name ?: "玩家" else data.characters.find { it.id == story.characterId }?.name ?: "角色" }
             val header = "[${message.id}] ${speaker.take(80)}："
             var offset = 0
             val capacity = (config.memoryChunkChars.coerceIn(800, 4000) - header.length - 1).coerceAtLeast(1)
-            while (offset < message.text.length) {
-                if (text.isNotEmpty() && text.length + header.length + minOf(capacity, message.text.length - offset) + 1 > config.memoryChunkChars) flush()
-                var end = minOf(message.text.length, offset + capacity)
-                if (end < message.text.length && message.text[end - 1].isHighSurrogate() && message.text[end].isLowSurrogate()) end--
+            while (offset < history.length) {
+                if (text.isNotEmpty() && text.length + header.length + minOf(capacity, history.length - offset) + 1 > config.memoryChunkChars) flush()
+                var end = minOf(history.length, offset + capacity)
+                if (end < history.length && history[end - 1].isHighSurrogate() && history[end].isLowSurrogate()) end--
                 if (text.isEmpty()) chunkStart = offset
-                text.append(header).append(message.text.substring(offset, end)).append('\n')
+                text.append(header).append(history.substring(offset, end)).append('\n')
                 if (sources.none { it.id == snapshot.id }) sources += snapshot
                 offset = end
-                if (offset < message.text.length) flush()
+                if (offset < history.length) flush()
             }
         }
         flush()
@@ -143,7 +144,7 @@ object LongMemory {
         fun record(kind: String, title: String, content: String, sources: List<MemorySource>) = Memory(storyId = story.id, content = content, sourceIds = sources.map { it.id }, sources = sources, kind = kind, title = title, segmentId = segmentId, sourceHash = segment.sourceHash, manual = false, archiveId = segment.archiveId.ifBlank { segment.storyId })
         val generated = mutableListOf(record("summary", result.title, result.summary, segment.sources))
         result.events.filter { event -> event.sourceIds.all { it in ids } }.forEach { event -> generated += record("event", event.title, event.content, segment.sources.filter { it.id in event.sourceIds }) }
-        val verified = result.facts.filter { fact -> fact.sourceId in ids && story.messages.any { it.id == fact.sourceId && it.text.contains(fact.evidence) } && segment.rawText.contains(fact.evidence) }
+        val verified = result.facts.filter { fact -> fact.sourceId in ids && story.messages.any { it.id == fact.sourceId && it.historyText().contains(fact.evidence) } && segment.rawText.contains(fact.evidence) }
         verified.forEach { fact -> generated += record("fact", "${fact.subject} · ${fact.predicate}", fact.value, segment.sources.filter { it.id == fact.sourceId }).copy(subject = fact.subject, predicate = fact.predicate, factType = fact.type, evidence = fact.evidence, verifiedEvidence = true) }
         return buildChapters(data.copy(memories = data.memories + generated, memorySegments = data.memorySegments.map { if (it.id == segmentId) it.copy(status = "complete", summary = result.summary, error = "", rejectedFacts = result.facts.size - verified.size) else it }), story.id)
     }

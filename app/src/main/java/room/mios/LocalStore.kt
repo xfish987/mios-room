@@ -21,60 +21,143 @@ import javax.crypto.spec.GCMParameterSpec
 @Entity(tableName = "local_documents") data class LocalDocument(@PrimaryKey val id: Int = 1, val payload: String)
 @Dao interface LocalDao {
     @Query("SELECT id FROM local_documents WHERE id = 1") fun observe(): Flow<Int?>
-    @Query("SELECT length(payload) FROM local_documents WHERE id = :id") suspend fun payloadLength(id: Int = 1): Int?
-    @Query("SELECT substr(payload, :start, :count) FROM local_documents WHERE id = :id") suspend fun payloadChunk(start: Int, count: Int, id: Int): String
+    @Query("SELECT length(CAST(payload AS BLOB)) FROM local_documents WHERE id = :id") suspend fun payloadLength(id: Int = 1): Int?
+    @Query("SELECT substr(CAST(payload AS BLOB), :start, :count) FROM local_documents WHERE id = :id") suspend fun payloadChunk(start: Int, count: Int, id: Int): ByteArray
     // Keep each cursor row below CursorWindow limits, including existing oversized documents.
     @Transaction suspend fun read(id: Int = 1): LocalDocument? {
         val length = payloadLength(id) ?: return null
-        val payload = buildString { var start = 1; while (start <= length) { append(payloadChunk(start, 131072, id)); start += 131072 } }
-        return LocalDocument(id, payload)
+        val bytes = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val chunk = payloadChunk(offset + 1, minOf(1024 * 1024, length - offset), id)
+            check(chunk.isNotEmpty())
+            chunk.copyInto(bytes, offset)
+            offset += chunk.size
+        }
+        return LocalDocument(id, bytes.decodeToString())
     }
+    @Query("DELETE FROM local_documents WHERE id = :id") suspend fun remove(id: Int)
     @Upsert suspend fun save(document: LocalDocument)
 }
 @Database(entities = [LocalDocument::class], version = 1, exportSchema = true)
 abstract class MioDatabase : RoomDatabase() { abstract fun local(): LocalDao }
 val Context.preferences by preferencesDataStore("mio_preferences")
 
-class LocalStore(private val context: Context) {
-    private val db = Room.databaseBuilder(context, MioDatabase::class.java, "mio.db").build()
+class LocalStore(private val context: Context, databaseName: String = "mio.db") : java.io.Closeable {
+    private val db = Room.databaseBuilder(context, MioDatabase::class.java, databaseName).build()
+    override fun close() = db.close()
     private val dao = db.local()
     private val preferences = context.preferences
     private val lock = Mutex()
     private var cached: AppData? = null
-    private var separateCards = false
+    private var records: Map<String, Int> = emptyMap()
+    private var indexed = false
+    private data class CachedCard(val card: Character, val bytes: Int)
+    private val recentCards = object : android.util.LruCache<String, CachedCard>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: CachedCard) = value.bytes
+    }
+    private suspend fun detail(id: String): Character {
+        recentCards.get(id)?.let { return it.card }
+        val json = checkNotNull(dao.read(records.getValue(id))).payload
+        val card = codec.decodeFromString<Character>(json)
+        check(card.id == id)
+        recentCards.put(id, CachedCard(card, (json.length.toLong() * 3 + 512).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
+        return card
+    }
+    suspend fun loadCharacter(id: String): Character = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        lock.withLock { val card = current().characters.first { it.id == id }; if (card.directoryOnly) detail(id) else card }
+    }
+    private suspend fun complete(data: AppData) = data.copy(characters = data.characters.map { if (it.directoryOnly) detail(it.id) else it })
+
     private suspend fun current(): AppData {
         cached?.let { return it }
-        val core = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData()
-        val cards = dao.read(2)
-        separateCards = cards != null
-        return (cards?.let { core.copy(characters = codec.decodeFromString<List<Character>>(it.payload)) } ?: core).also { cached = it }
+        val stored = dao.read()?.let { codec.decodeFromString<AppData>(it.payload) } ?: AppData()
+        fun migrateBindings(bindings: Map<String, String>): Map<String, String> = buildMap {
+            for (story in stored.stories) {
+                val bound = bindings[story.id] ?: bindings[story.characterId]
+                if (bound != null) put(story.id, bound)
+            }
+        }
+        val core = stored.copy(personaBindings = migrateBindings(stored.personaBindings),
+            presetBindings = migrateBindings(stored.presetBindings))
+        val index = dao.read(3)
+        indexed = index != null
+        records = index?.let { codec.decodeFromString<Map<String, Int>>(it.payload) }.orEmpty()
+        val cards = if (indexed) codec.decodeFromString<List<Character>>(checkNotNull(dao.read(2)).payload).map { it.copy(directoryOnly = true) }
+            else dao.read(2)?.let { codec.decodeFromString<List<Character>>(it.payload) } ?: core.characters
+        return core.copy(characters = cards).also { cached = it }
     }
 
     private suspend fun persist(next: AppData) {
-        val saveCards = !separateCards || cached?.characters !== next.characters
-        db.withTransaction {
-            if (saveCards) dao.save(LocalDocument(2, codec.encodeToString(next.characters)))
+        if (indexed && next.characters === cached?.characters) {
             dao.save(LocalDocument(payload = codec.encodeToString(next.copy(characters = emptyList()))))
+            cached = next
+            return
         }
-        separateCards = true
-        cached = next
+        val old = cached?.characters.orEmpty().associateBy { it.id }
+        val previousRecords = records
+        val nextRecords = records.toMutableMap()
+        val changed = mutableSetOf<String>()
+        var nextId = (records.values.maxOrNull() ?: 3) + 1
+        val summaries = db.withTransaction {
+            val cards = next.characters.map { item ->
+                val previous = old[item.id]
+                if (indexed && item.directoryOnly && item === previous) return@map item
+                val card = if (item.directoryOnly) detail(item.id).copy(tags = item.tags,
+                    hiddenRecentChatAt = item.hiddenRecentChatAt, hiddenRecentBookAt = item.hiddenRecentBookAt)
+                    else item
+                val key = nextRecords.getOrPut(item.id) { nextId++ }
+                dao.save(LocalDocument(key, codec.encodeToString(card)))
+                changed.add(item.id)
+                if (item.directoryOnly) item else card.directoryEntry()
+            }
+            val ids = cards.mapTo(mutableSetOf()) { it.id }
+            for ((id, key) in previousRecords) if (id !in ids) {
+                dao.remove(key)
+                nextRecords.remove(id)
+                changed.add(id)
+            }
+            if (!indexed || nextRecords != records) dao.save(LocalDocument(3, codec.encodeToString(nextRecords)))
+            dao.save(LocalDocument(2, codec.encodeToString(cards)))
+            dao.save(LocalDocument(payload = codec.encodeToString(next.copy(characters = emptyList()))))
+            cards
+        }
+        changed.forEach(recentCards::remove)
+        records = nextRecords
+        indexed = true
+        cached = next.copy(characters = summaries)
     }
-    val data = dao.observe().map { lock.withLock { current() } }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+    val directory = dao.observe().map { lock.withLock { current() } }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+    val data = dao.observe().map { lock.withLock { complete(current()) } }.flowOn(kotlinx.coroutines.Dispatchers.IO)
     val settings = preferences.data.map { it[stringPreferencesKey("settings")]?.let { raw -> codec.decodeFromString<Settings>(raw) } ?: Settings() }
     suspend fun initialize() = lock.withLock {
-        cached = null
-        if (dao.payloadLength() == null) persist(sampleData())
-        else updateUnlocked { data -> data.copy(stories = data.stories.map { story -> story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it }) }) }
-        val bundled = context.bundledRongPreset()
-        updateUnlocked { it.withCurrentBundledPreset(bundled, context.bundledMeowssiahPreset()) }
-        updateUnlocked { it.withBundledChocochip(context.bundledChocochipPreset()) }
-        val mioAvatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
-        updateUnlocked { it.withBundledMioAvatar(mioAvatar).withBundledMioCard() }
-        updateUnlocked { current -> if (current.bundledCardsVersion >= BUNDLED_CARDS_VERSION) current else current.withBundledCards(context.bundledCards()) }
-        updateUnlocked(LongMemory::recover)
+        val existing = current()
+        val fresh = !indexed && dao.payloadLength() == null
+        var data = if (fresh) sampleData() else existing
+        if (data.stories.any { story -> story.messages.any { it.status == "running" } }) {
+            data = data.copy(stories = data.stories.map { story ->
+                story.copy(messages = story.messages.map { if (it.status == "running") it.copy(status = "partial") else it })
+            })
+        }
+        if (data.bundledPresetVersion < CURRENT_BUNDLED_PRESET_VERSION) {
+            data = data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledMeowssiahPreset())
+        }
+        data = data.withMoonCheese(context)
+        if (data.bundledChocochipVersion < CHOCOCHIP_PRESET_VERSION) {
+            data = data.withBundledChocochip(context.bundledChocochipPreset())
+        }
+        if (indexed && (data.bundledMioCardVersion < 8 || data.bundledCardsVersion < BUNDLED_CARDS_VERSION || existing.bundledMioAvatarVersion < 1)) data = complete(data)
+        if (data.bundledMioAvatarVersion < 1) {
+            val avatar = context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+            data = data.withBundledMioAvatar(avatar)
+        }
+        data = data.withBundledMioCard()
+        if (data.bundledCardsVersion < BUNDLED_CARDS_VERSION) data = data.withBundledCards(context.bundledCards())
+        val recovered = LongMemory.recover(data)
+        if (!indexed || recovered != existing) persist(recovered)
         val config = settings.first()
         if (config.channels.isEmpty()) {
-            val channel = AiChannel(id = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "legacy", name = if (config.baseUrl.contains("api.deepseek.com")) "DeepSeek" else "原有自定义渠道", provider = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "custom", baseUrl = config.baseUrl, model = config.model, temperature = config.temperature, topP = config.topP, maxTokens = config.maxTokens, contextChars = config.contextChars)
+            val channel = AiChannel(id = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "legacy", name = if (config.baseUrl.contains("api.deepseek.com")) "DeepSeek" else "原有自定义渠道", provider = if (config.baseUrl.contains("api.deepseek.com")) "deepseek" else "custom", baseUrl = config.baseUrl, model = config.model, temperature = config.temperature, topP = config.topP, maxTokens = config.maxTokens, contextChars = config.contextChars, reasoningEnabled = config.reasoningEnabled, deepSeek = config.deepSeek)
             val oldKey = secret("chat")
             if (oldKey.isNotBlank()) setSecret("channel_${channel.id}", oldKey)
             saveSettings(config.copy(channels = listOf(channel), activeChannelId = channel.id))
@@ -86,12 +169,34 @@ class LocalStore(private val context: Context) {
         val next = block(previous)
         if (next !== previous) persist(next)
     }
+    suspend fun removeCover(image: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        lock.withLock {
+            val current = current()
+            val hash = image.hashCode()
+            val cards = current.characters.map { item ->
+                if (item.directoryOnly && item.directoryAvatarHash != hash) item else {
+                    val full = if (item.directoryOnly) detail(item.id) else item
+                    if (full.avatarPng == image) full.copy(avatarPng = "") else item
+                }
+            }
+            persist(current.copy(avatarLibrary = current.avatarLibrary - image, characters = cards))
+        }
+    }
+    suspend fun updateCard(id: String, transform: (Character) -> Character) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        lock.withLock {
+            val current = current()
+            val source = current.characters.first { it.id == id }
+            val updated = transform(if (source.directoryOnly) detail(id) else source)
+            require(updated.id == id && !updated.directoryOnly)
+            persist(current.copy(characters = current.characters.map { if (it.id == id) updated else it }))
+        }
+    }
     suspend fun update(block: (AppData) -> AppData) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { lock.withLock { updateUnlocked(block) } }
     private fun AppData.readerOrigins() = stories.flatMap { story -> story.messages.map { PortableBackup.readerOrigin(it.id) } }.toSet()
     suspend fun exportBackup(output: java.io.OutputStream, password: String? = null) = lock.withLock {
-        val snapshot = current()
+        val snapshot = complete(current())
         val privateBytes = password?.let {
-            val names = preferences.data.first().asMap().keys.map { it.name }.filter { it.startsWith("secret_") }.map { it.removePrefix("secret_") }
+            val names = preferences.data.first().asMap().keys.map { it.name }.filter { it.startsWith("secret_") && !it.startsWith("secret_paintbox_") }.map { it.removePrefix("secret_") }
             PortableBackup.seal(PrivateBackup(names.associateWith { name -> secret(name) }, PortableBackup.snapshot(context, snapshot.readerOrigins())), it)
         }
         val config = settings.first()
@@ -109,7 +214,7 @@ class LocalStore(private val context: Context) {
     suspend fun restoreBackup(incoming: StagedBackup, password: String = "") = lock.withLock {
         val portable = incoming.privateFile?.let { PortableBackup.open(it.readBytes(), password) }
         val previousOrigins = portable?.let { PortableBackup.snapshot(context, current().readerOrigins() + it.origins.keys) }.orEmpty()
-        val oldDocument = current()
+        val oldDocument = complete(current())
         val oldSettings = settings.first()
         val written = mutableListOf<java.io.File>()
         try {
@@ -122,7 +227,7 @@ class LocalStore(private val context: Context) {
             }
             val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
             val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledMeowssiahPreset())
-                .withBundledChocochip(context.bundledChocochipPreset())
+                .withMoonCheese(context).withBundledChocochip(context.bundledChocochipPreset())
                 .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
                 .let { data -> if (data.bundledCardsVersion >= BUNDLED_CARDS_VERSION) data else data.withBundledCards(context.bundledCards()) }
             persist(LongMemory.recover(migrated.withBundledMioCard()))

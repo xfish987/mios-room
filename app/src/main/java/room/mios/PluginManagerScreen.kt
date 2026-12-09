@@ -11,6 +11,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable fun PluginManagerScreen(settings: Settings, vm: MioViewModel, story: Story? = null, onMemory: () -> Unit = {}, onBack: () -> Unit) {
+    var paint by remember { mutableStateOf(false) }
+    if (paint && PluginManifests.enabled(settings, "witch-paintbox")) {
+        PaintboxScreen(story, vm) { paint = false }
+        return
+    }
     var models by remember { mutableStateOf(false) }
     if (models) LongMemoryModelEditor(settings, vm) { models = false }
     Page("插件管理", if (story == null) "开关对所有会话生效" else "记忆开关仅影响当前会话，其他插件开关全局生效", onBack) {
@@ -30,6 +35,9 @@ import androidx.compose.ui.unit.dp
                     }
                     Text("${plugin.version} · ${plugin.capabilities.joinToString(" · ")}", style = MaterialTheme.typography.labelMedium, color = Muted)
                     Text(plugin.description, style = MaterialTheme.typography.bodyLarge)
+                    if (plugin.id == "witch-paintbox" && PluginManifests.enabled(settings, plugin.id)) {
+                        OutlinedButton(onClick = { paint = true }) { Text("打开画匣") }
+                    }
                     if (plugin.id == "shujuku" && story != null) OutlinedButton(onClick = onMemory) { Text("查看记忆表与存档") }
                     if (plugin.id == "shujuku" && story == null) OutlinedButton(onClick = { models = true }) { Text("配置总结与向量模型") }
                     if (plugin.id == "remote-assets") Text("远程脚本可读取页面内容并发起网络请求，请仅加载可信角色卡。关闭后恢复离线资源策略。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)

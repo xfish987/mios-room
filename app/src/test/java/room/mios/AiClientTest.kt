@@ -24,9 +24,9 @@ class AiClientTest {
     }
     @After fun teardown() { server.shutdown() }
     private fun url(path: String) = server.url(path).newBuilder().host("localhost").build().toString()
-    @Test fun reasoningIsExplicitlyDisabledByDefaultAndChannelSpecific() {
+    @Test fun reasoningCanBeDisabledAndIsChannelSpecific() {
         fun body(settings: Settings): String { val b = okio.Buffer(); client.chatRequest(settings, "test", listOf(ChatTurn("user", "hi"))).body!!.writeTo(b); return b.readUtf8() }
-        assertTrue(body(Settings()).contains("\"thinking\":{\"type\":\"disabled\"}"))
+        assertTrue(body(Settings(reasoningEnabled = false)).contains("\"thinking\":{\"type\":\"disabled\"}"))
         assertTrue(body(Settings().withChannel(AiChannel(reasoningEnabled = true))).contains("\"thinking\":{\"type\":\"enabled\"}"))
         assertFalse(body(Settings(baseUrl = url("/"))).contains("thinking"))
     }
@@ -83,6 +83,16 @@ class AiClientTest {
             assertEquals(expected, messages.map { it.jsonObject.getValue("content").jsonPrimitive.content })
             if (prompts.isNotEmpty()) assertEquals("system", messages.last().jsonObject.getValue("role").jsonPrimitive.content)
         }
+    }
+
+    @Test fun replyStatsUseUsageOnlyChunkAndMeasureTime() = runBlocking {
+        val body = listOf("""{"choices":[{"delta":{"content":"正文"}}]}""", """{"choices":[],"usage":{"completion_tokens":27}}""", "[DONE]").joinToString("\n\n") { "data: $it" }
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body + "\n\n"))
+        var stats: ReplyStats? = null
+        client.chat(Settings(baseUrl = url("/v1"), readingProfiles = listOf(ReadingProfile(showReplyTokens = true))), "test", listOf(ChatTurn("user", "hello")), onStats = { stats = it }) {}
+        assertEquals(27, stats?.tokens)
+        assertTrue((stats?.durationMs ?: -1L) >= 0)
+        assertTrue(server.takeRequest().body.readUtf8().contains("include_usage"))
     }
 
     @Test fun sseAccumulatesOnlyVisibleContent() = runBlocking {

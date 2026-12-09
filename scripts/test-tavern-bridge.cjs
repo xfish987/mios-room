@@ -167,7 +167,8 @@ if (require.main === module) (async () => {
   session.w.eventEmit('child-event');
   assert.equal(childEvents, 1);
   assert.doesNotThrow(() => w.SillyTavern.getContext().saveSettingsDebounced());
-  assert.throws(() => w.formatAsTavernRegexedString('text'), /不支持/);
+  w.__MIO__.regexRules = [{placement:[3], findRegex:"/old/g", replaceString:"new"}];
+  assert.equal(w.formatAsTavernRegexedString("old old", "slash_command", "raw"), "new new");
   const disabled = load({ mvu: false, stscript: false, 'tavern-helper': false }).w;
   assert.equal(disabled.Mvu, undefined); assert.equal(disabled.TavernHelper, undefined);
   assert.equal(JSON.stringify(disabled.getVariables()), '{}');

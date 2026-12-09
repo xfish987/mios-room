@@ -30,7 +30,7 @@ class RosterScreensTest {
         try {
             ui.onNodeWithContentDescription("联系人").performClick()
             capture("01-cards")
-            ui.onNode(hasText("CHAT · ", substring = true) and hasClickAction()).performClick()
+            ui.onNode(hasText("聊天模式 · ", substring = true) and hasClickAction()).performClick()
             ui.onNodeWithContentDescription("角色操作").performClick()
             ui.onNodeWithText("新建聊天角色卡").assertExists()
             capture("02-directory")
@@ -43,13 +43,12 @@ class RosterScreensTest {
             ui.onNodeWithText("收藏").performClick()
             capture("06-favorites")
             ui.onNodeWithContentDescription("角色工具").performClick()
-            ui.onNodeWithText("搜索角色").performClick()
+            ui.onNodeWithText("退出全屏").performClick()
             ui.onNode(hasSetTextAction()).performTextInput("林夏")
             capture("07-search")
             ui.onNode(hasSetTextAction()).performTextReplacement("无匹配的角色")
             capture("08-empty")
             ui.onNode(hasSetTextAction()).performTextReplacement("林夏")
-            ui.onNodeWithContentDescription("完成搜索").performClick()
             ui.onNodeWithText("林夏").performTouchInput { longClick() }
             ui.onNodeWithText("编辑角色").assertExists()
             capture("09-manage")

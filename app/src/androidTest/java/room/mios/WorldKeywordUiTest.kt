@@ -9,6 +9,15 @@ import org.junit.Test
 
 class WorldKeywordUiTest {
     @get:Rule val ui = createComposeRule()
+    @Test fun syntaxGuideOpensAndCloses() {
+        ui.setContent { MioTheme { androidx.compose.foundation.layout.Column { WorldSyntaxGuide() } } }
+        val article = ui.onNodeWithText("按深度插入一句话")
+        article.assertDoesNotExist()
+        ui.onNodeWithText("语法指导").performClick()
+        article.assertIsDisplayed()
+        ui.onNodeWithText("收起语法指导").performClick()
+        article.assertDoesNotExist()
+    }
 
     @Test fun longPressReordersAndTapEditsTheMovedEntry() {
         val rows = androidx.compose.runtime.mutableStateOf(listOf("A", "B", "C").map { buildJsonObject { put("name", it) } })
@@ -42,6 +51,16 @@ class WorldKeywordUiTest {
             assertEquals("at_depth", WorldInfo.position(saved!!))
             assertEquals(2, WorldInfo.depth(saved!!))
             assertEquals("assistant", WorldInfo.role(saved!!))
+        }
+    }
+
+    @Test fun chooseAuthorNotePlacement() {
+        var saved: JsonObject? = null
+        ui.setContent { MioTheme { WorldEntryEditor(buildJsonObject {}, {}, { saved = it }) } }
+        for ((label, position) in listOf("作者注释前" to "before_author_note", "作者注释后" to "after_author_note")) {
+            ui.onNodeWithText(label).performScrollTo().performClick()
+            ui.onNodeWithText("保存").performClick()
+            ui.runOnIdle { assertEquals(position, WorldInfo.position(saved!!)) }
         }
     }
 

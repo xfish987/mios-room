@@ -11,9 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PresetActions(preset: Preset, choices: Map<String, Boolean>, vm: MioViewModel, isDefault: Boolean) {
+internal fun PresetActions(preset: Preset, choices: Map<String, Boolean>, vm: MioViewModel) {
     val resolver = LocalContext.current.contentResolver
-    var menu by remember { mutableStateOf(false) }
     var formats by rememberSaveable { mutableStateOf(false) }
     var portable by rememberSaveable { mutableStateOf(true) }
     val writer = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -26,15 +25,6 @@ internal fun PresetActions(preset: Preset, choices: Map<String, Boolean>, vm: Mi
         }
     }
     IconButton(onClick = { formats = true }) { Glyph("download", "导出预设：${preset.name}", tint = Mauve) }
-    Box {
-        IconButton(onClick = { menu = true }) { Glyph("more", "更多操作：${preset.name}", tint = Muted) }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(if (isDefault) "已是默认预设" else "设为默认预设") }, enabled = !isDefault, onClick = {
-                menu = false
-                vm.updateData { it.copy(defaultPresetId = preset.id) }
-            })
-        }
-    }
     if (formats) AlertDialog(onDismissRequest = { formats = false }, title = { Text("导出预设") },
         text = { Text(preset.name) },
         confirmButton = { TextButton(onClick = { formats = false; portable = true; writer.launch("${preset.name}.mio.json") }) { Text("完整预设") } },

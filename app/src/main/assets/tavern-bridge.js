@@ -131,7 +131,7 @@
     return Promise.resolve(clone(variables));
   }
   function wrap(item) {
-    var swipes = item.message_id === 0 && Array.isArray(D.swipes) && D.swipes.length ? D.swipes.slice() : [item.message || ""];
+    var swipes = Array.isArray(item.swipes) ? item.swipes.slice() : item.message_id === 0 && item.role !== "user" && !D.chatMode && Array.isArray(D.swipes) && D.swipes.length ? D.swipes.slice() : [item.message || ""];
     return {
       message_id: item.message_id,
       name: item.name || "",
@@ -141,7 +141,7 @@
       data: { stat_data: clone(variables) },
       extra: {},
       swipes: swipes,
-      swipe_id: 0
+      swipe_id: item.swipe_id || 0
     };
   }
   function indexes(range) {
@@ -327,6 +327,7 @@
       if (item.message_id === 0 && messages.length === 1 && Number.isInteger(swipe) && D.swipes && D.swipes[swipe] === patch) {
         host("selectGreeting", swipe);
         item.message = patch;
+        item.swipe_id = swipe;
         return Promise.resolve(wrap(item));
       }
       patch = {message: patch};
@@ -364,8 +365,10 @@
         switch (cmd) {
           case "send":
             body = body || stringify(pipe); if (!body) throw new Error("/send 需要正文");
+            body = formatRegex(body, "slash_command", "raw");
             host("send", body); sent = true; pipe = body; break;
           case "sendas": case "sys": case "comment":
+            body = formatRegex(body, "slash_command", "raw");
             await window.createChatMessages([{ role: cmd === "sys" ? "system" : "assistant", name: o.name || (cmd === "comment" ? "注释" : D.character), message: body }]); pipe = body; break;
           case "trigger": case "gen": case "continue":
             if (cmd === "continue") window.toastr.warning("/continue 映射为重新生成，不保证前缀续写");
@@ -601,7 +604,37 @@
     var book = worldbooks[name] || worldbooks[currentWorldbook] || D.worldbook || {};
     return clone(book.entries || []);
   };
-  window.formatAsTavernRegexedString = function () { throw new Error("不支持脚本内酒馆正则格式化；App 在展示阶段应用角色正则"); };
+  function formatRegex(text, source, destination, options) {
+    var ids = { user_input: 1, ai_output: 2, slash_command: 3, world_info: 5, reasoning: 6 };
+    var id = ids[source] || Number(source);
+    var depth = options && options.depth;
+    return (D.regexRules || []).reduce(function (value, rule) {
+      if (rule.disabled || [].concat(rule.placement || []).map(Number).indexOf(id) === -1) return value;
+      if (rule.markdownOnly || rule.promptOnly) {
+        if (!(destination === "display" && rule.markdownOnly || destination === "prompt" && rule.promptOnly)) return value;
+      }
+      if (depth != null && (rule.minDepth != null && depth < rule.minDepth || rule.maxDepth >= 0 && rule.maxDepth != null && depth > rule.maxDepth)) return value;
+      var find = String(rule.findRegex || "");
+      if (!find) return value;
+      if (Number(rule.substituteRegex)) find = find.replace(/\{\{[^{}]+\}\}/g, function (m) {
+        var v = macro(m, ""); return Number(rule.substituteRegex) === 2 ? v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : v;
+      });
+      var end = find[0] === "/" ? find.lastIndexOf("/") : -1;
+      var re;
+      try { re = end > 0 ? new RegExp(find.slice(1, end), find.slice(end + 1)) : new RegExp(find); }
+      catch (_) { return value; }
+      return value.replace(re, function () {
+        var args = Array.from(arguments);
+        var groups = typeof args[args.length - 1] === "object" ? args.pop() : {};
+        args.splice(-2);
+        return macro(String(rule.replaceString || "").replace(/\{\{match\}\}|\$(\d+)|\$<([^>]+)>/gi, function (_, n, name) {
+          var capture = name ? groups[name] : args[Number(n || 0)];
+          return (rule.trimStrings || []).reduce(function (v, t) { return v.split(macro(t, "")).join(""); }, capture || "");
+        }), "");
+      });
+    }, String(text || ""));
+  };
+  window.formatAsTavernRegexedString = formatRegex;
   window.getModel = function () { return D.model || ""; };
   window.sendMessage = function (text) { if (!String(text || "").trim()) throw new Error("消息不能为空"); host("send", String(text)); return Promise.resolve(); };
   var eventSource = { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit, removeListener: window.eventRemoveListener };

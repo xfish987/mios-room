@@ -49,6 +49,7 @@ val MioColors = lightColorScheme(primary = Mauve, onPrimary = Color.White, prima
 }
 @Composable fun Glyph(name: String, label: String? = null, modifier: Modifier = Modifier, tint: Color = Ink) {
     val id = when (name) {
+        "eye" -> R.drawable.ic_eye
         "directory" -> R.drawable.ic_directory; "last-page" -> R.drawable.ic_last_page; "feather" -> R.drawable.ic_feather; "library" -> R.drawable.ic_library; "reading" -> R.drawable.ic_reading
         "search" -> R.drawable.ic_search; "bookmark" -> R.drawable.ic_bookmark; "bookmarkFilled" -> R.drawable.ic_bookmark_filled; "chat" -> R.drawable.ic_message_circle; "people" -> R.drawable.ic_users; "settings" -> R.drawable.ic_settings_2
         "plus" -> R.drawable.ic_plus; "back" -> R.drawable.ic_chevron_left; "next" -> R.drawable.ic_chevron_right
@@ -62,7 +63,13 @@ val MioColors = lightColorScheme(primary = Mauve, onPrimary = Color.White, prima
     Icon(painterResource(id), label, modifier.size(22.dp), tint = tint)
 }
 @Composable fun Avatar(character: Character, size: Int = 56) {
-    val bitmap = remember(character.avatarPng) { if (character.avatarPng.isBlank()) null else runCatching { val bytes = java.util.Base64.getDecoder().decode(character.avatarPng); val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options); options.inSampleSize = (maxOf(options.outWidth, options.outHeight) / 256).coerceAtLeast(1); options.inJustDecodeBounds = false; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap() }.getOrNull() }
+    val bitmap = androidx.compose.runtime.key(character.avatarPng) {
+        androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+            if (character.avatarPng.isNotBlank()) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching { val bytes = java.util.Base64.getDecoder().decode(character.avatarPng); val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options); options.inSampleSize = (maxOf(options.outWidth, options.outHeight) / 256).coerceAtLeast(1); options.inJustDecodeBounds = false; android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap() }.getOrNull()
+            }
+        }.value
+    }
     if (bitmap != null) { Image(bitmap, character.name, Modifier.size(size.dp).clip(CircleShape), contentScale = ContentScale.Crop); return }
     Box(Modifier.size(size.dp).background(listOf(Lilac, Sage, Blush)[character.tint.mod(3)], CircleShape), contentAlignment = Alignment.Center) {
         Text(character.initials.ifBlank { character.name.take(1) }, fontFamily = RoomSerif, fontSize = (size * .38f).sp, color = Mauve)

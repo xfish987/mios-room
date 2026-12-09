@@ -29,6 +29,7 @@ import kotlinx.coroutines.delay
 private sealed interface ChatEntry {
     val key: String
     data class Stamp(override val key: String, val at: Long) : ChatEntry
+    data class Note(override val key: String, val post: CommunityNote) : ChatEntry
     data class Bubble(override val key: String, val mine: Boolean, val text: String, val showName: Boolean, val label: String, val message: Message) : ChatEntry
     data class Variants(override val key: String, val message: Message) : ChatEntry
     data class Typing(override val key: String, val beat: Int) : ChatEntry
@@ -44,14 +45,25 @@ internal fun ChatRoom(
     onSend: () -> Unit, onBack: () -> Unit, onMenu: () -> Unit, onOptions: () -> Unit,
     onMessage: (Message) -> Unit,
     onVariant: (Message, Int) -> Unit,
+    onNoteReply: suspend (String, CommunityNote, String, String, String) -> Unit = { _, _, _, _, _ -> },
 ) {
     val profile = settings.activeChatProfile()
+    var openedNote by androidx.compose.runtime.saveable.rememberSaveable(story.id) { mutableStateOf<String?>(null) }
     val messages = story.messages
     val list = rememberLazyListState()
     /** Display-only preset regexes (hide NOVA review, footnotes) must run in chat mode too, not only on reader pages. */
     fun displayText(message: Message, raw: String, index: Int): String =
-        displayMessageText(message, raw, index, messages.lastIndex, preset, displayPresets, character, persona)
+        TavernRegex.apply(displayMessageText(message, raw, index, messages.lastIndex, preset, displayPresets, character, persona),
+            PluginManifests.regexScripts(character, settings), if (message.role == "user") 1 else 2, true,
+            messages.lastIndex - index, edited = message.edited, macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我"))))
     val keyboard = LocalSoftwareKeyboardController.current
+    var showEmoji by remember(story.id) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = showEmoji) { showEmoji = false }
+    val recentEmoji = remember(messages) {
+        messages.asReversed().asSequence().filter { it.role == "user" }.flatMap { message ->
+            ChatEmoji.names.keys.filter { it in message.text }.sortedByDescending { message.text.lastIndexOf(it) }.asSequence()
+        }.distinct().take(8).toList()
+    }
     val model = settings.channels.firstOrNull { it.id == settings.activeChannelId }?.model.orEmpty().ifBlank { settings.model }.ifBlank { "未选择模型" }
 
     // Only a reply produced in this visit is revealed bubble by bubble; history is shown at once.
@@ -66,7 +78,7 @@ internal fun ChatRoom(
     LaunchedEffect(tail?.id, tail?.text, chatMode) {
         val last = tail ?: return@LaunchedEffect
         if (last.role != "assistant" || last.id in initialIds || streamedIds[last.id] == true) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
-        val bubbles = ChatBubbles.parse(displayText(last, last.text, messages.lastIndex), splitLongReplies = (last.displayChatMode ?: chatMode) && last.role != "user", seed = last.id.hashCode(), dropNovelBlocks = last.displayChatMode ?: chatMode)
+        val bubbles = ChatBubbles.parse(displayText(last, last.text.substringBefore(CommunityNote.start), messages.lastIndex), splitLongReplies = (last.displayChatMode ?: chatMode) && last.role != "user", seed = last.id.hashCode(), dropNovelBlocks = last.displayChatMode ?: chatMode)
         if (bubbles.size <= 1) { revealed = Int.MAX_VALUE; return@LaunchedEffect }
         revealed = 1
         while (revealed < bubbles.size) {
@@ -77,14 +89,17 @@ internal fun ChatRoom(
         streamedIds[last.id] = true
     }
 
-    val entries = remember(messages, live, generating, revealed, chatMode, character.name, persona?.name, preset.regexScripts, displayPresets) {
+    val entries = remember(messages, live, generating, revealed, chatMode, settings.pluginStates, character.regexScripts, character.name, persona?.name, preset.regexScripts, displayPresets) {
         buildList {
             messages.forEachIndexed { index, message ->
                 val previous = messages.getOrNull(index - 1)
                 if (previous == null || message.time - previous.time > 10 * 60_000L) add(ChatEntry.Stamp("stamp-${message.id}", message.time))
                 val streamed = message.status == "running" && generating && index == messages.lastIndex
-                val text = if (streamed) live.ifBlank { message.text } else message.text
-                val bubbles = ChatBubbles.parse(displayText(message, text, index), streamed, splitLongReplies = (message.displayChatMode ?: chatMode) && message.role != "user", seed = message.id.hashCode(), dropNovelBlocks = message.displayChatMode ?: chatMode)
+                val raw = if (streamed) live.ifBlank { message.text } else message.text
+                val hasNote = message.role == "assistant" && CommunityNote.start in raw
+                val note = if (hasNote) CommunityNote.fromReply(raw) else null
+                val text = if (hasNote) raw.substringBefore(CommunityNote.start) else raw
+                val bubbles = if (message.openingBubble) listOf(ChatBubble(displayText(message, text, index))) else ChatBubbles.parse(displayText(message, text, index), streamed, splitLongReplies = (message.displayChatMode ?: chatMode) && message.role != "user", seed = message.id.hashCode(), dropNovelBlocks = message.displayChatMode ?: chatMode)
                 val animating = !streamed && index == messages.lastIndex && message.role == "assistant" && message.id !in initialIds
                 val shown = if (animating) bubbles.take(revealed.coerceAtLeast(1)) else bubbles
                 shown.forEachIndexed { position, bubble ->
@@ -92,13 +107,21 @@ internal fun ChatRoom(
                     val next = bubbles.getOrNull(position + 1)
                     if (animating && next != null && position == shown.lastIndex) add(ChatEntry.Typing("beat-${message.id}-$position", next.pauseMs))
                 }
+                if (note != null) add(ChatEntry.Note("post-${message.id}", note))
+                else if (hasNote && !streamed) add(ChatEntry.Bubble("post-error-${message.id}", false, "笔记格式不完整，无法打开", false, "", message))
                 if (!streamed && message.variants.size > 1) add(ChatEntry.Variants("variants-${message.id}", message))
-                if (streamed && (bubbles.isEmpty() || ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
+                if (streamed && (text.isBlank() || bubbles.isNotEmpty() && ChatBubbles.awaitingText(text))) add(ChatEntry.Typing("typing-${message.id}", 0))
             }
         }
     }
     LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.animateScrollToItem(if (messages.none { it.role == "user" }) 0 else entries.lastIndex + (if (character.chatBackground.isBlank()) 0 else 1)) }
 
+    openedNote?.let { id ->
+        val raw = messages.firstOrNull { it.id == id }?.text
+        remember(raw) { raw?.let(CommunityNote::fromReply) }?.let { post ->
+            CommunityNoteDetail(post, { floor, target, text -> onNoteReply(id, post, floor, target, text) }) { openedNote = null }
+        }
+    }
     val icon = chatTint(profile.iconColor, Ink)
     val input = chatTint(profile.inputColor, Color.White)
     Box(Modifier.fillMaxSize().background(chatTint(profile.backgroundColor, Paper))) {
@@ -132,8 +155,9 @@ internal fun ChatRoom(
                     if (background.isNotBlank()) item(key = "chat-background") { Text(background, Modifier.padding(12.dp), color = icon, fontSize = 13.sp, lineHeight = 21.sp) }
                     items(entries, key = { it.key }) { entry ->
                         when (entry) {
+                            is ChatEntry.Note -> NotePreview(character, entry.post) { openedNote = entry.key.removePrefix("post-") }
                             is ChatEntry.Stamp -> StampRow(entry.at)
-                            is ChatEntry.Bubble -> if (entry.mine) UserBubble(profile, entry.text, entry.label) { onMessage(entry.message.copy(text = entry.text)) } else CharacterBubble(profile, character, entry.text, entry.showName, entry.label) { onMessage(entry.message.copy(text = entry.text)) }
+                            is ChatEntry.Bubble -> if (entry.mine) UserBubble(profile, entry.text, entry.label) { onMessage(entry.message) } else CharacterBubble(profile, character, entry.text, entry.showName, entry.label) { onMessage(entry.message) }
                             is ChatEntry.Variants -> VariantSwitch(entry.message, chatTint(profile.iconColor, Muted)) { delta -> onVariant(entry.message, delta) }
                             is ChatEntry.Typing -> TypingRow()
                         }
@@ -141,21 +165,28 @@ internal fun ChatRoom(
                 }
             }
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextField(
-                    value = draft, onValueChange = onDraft,
-                    placeholder = { Text("请输入你的问题…", fontSize = 14.sp, color = icon) }, maxLines = 4,
+                IconButton(onClick = { keyboard?.hide(); showEmoji = !showEmoji }) {
+                    Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_chat_smile),
+                        if (showEmoji) "收起表情" else "打开表情", Modifier.size(22.dp), tint = icon)
+                }
+                VariableInput(draft, onDraft, Modifier.weight(1f)) { inputValue, update ->
+                    TextField(
+                    value = inputValue, onValueChange = update,
+                    placeholder = { Text("请输入聊天内容", fontSize = 14.sp, color = icon) }, maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (!generating && draft.isNotBlank()) { keyboard?.hide(); onSend() } }),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, color = icon),
                     shape = RoundedCornerShape(22.dp),
                     colors = TextFieldDefaults.colors(focusedContainerColor = input, unfocusedContainerColor = input, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve)
                 )
+                }
                 val canSend = generating || draft.isNotBlank()
-                IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = canSend) {
+                IconButton(onClick = { showEmoji = false; if (!generating) keyboard?.hide(); onSend() }, enabled = canSend) {
                     Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = if (canSend) icon else Color.Transparent)
                 }
             }
+            if (showEmoji) ChatEmojiPicker(recentEmoji) { symbol -> onDraft(draft + symbol) }
         }
     }
 }

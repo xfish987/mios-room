@@ -338,6 +338,51 @@ class BundledPresetsTest {
         assertFalse(sent, sent.contains("The user is the originating creator"))
     }
 
+    @Test fun chocochipSendsActivatedWorldEntriesInPresetOrder() {
+        val preset = chocochip()
+        val book = codec.parseToJsonElement("""{"entries":[
+            {"constant":true,"position":"before_char","content":"书店常年点灯"},
+            {"keys":["雨伞"],"position":"after_char","content":"伞柄藏着钥匙"},
+            {"keys":["雪橇"],"content":"山顶积雪"}
+        ]}""").jsonObject
+        val character = Character(id = "c", name = "Mio", description = "旧书店店主", book = book)
+        val story = Story(characterId = "c", title = "测试", messages = listOf(Message(role = "user", text = "我拿起雨伞")))
+        val settings = Settings(contextChars = 500000)
+        val turns = PromptEngine.build(character, Persona(), preset, story, settings, emptyList())
+        val buffer = okio.Buffer()
+        AiClient().chatRequest(settings, "test", turns).body!!.writeTo(buffer)
+        val messages = codec.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("messages").jsonArray
+        val text = messages.joinToString("\n") { it.jsonObject.str("content") }
+        val positions = listOf("旧书店店主", "书店常年点灯", "伞柄藏着钥匙", "我拿起雨伞").map(text::indexOf)
+        assertTrue(positions.toString(), positions.all { it >= 0 } && positions.zipWithNext().all { (a, b) -> a < b })
+        assertFalse(text.contains("山顶积雪"))
+    }
+
+    @Test fun fixedFieldsAndExplicitCardVariablesReachRequest() {
+        val card = Character(name = "CardName", description = "CardDesc", personality = "CardTemper",
+            scenario = "CardScene", examples = "CardExample", greeting = "DefaultOpening",
+            alternateGreetings = listOf("ChosenOpening"), systemPrompt = "CardSystem", postHistoryInstructions = "CardPost",
+            creatorNotes = "CardNotes", creator = "CardAuthor", characterVersion = "CardVersion",
+            tags = listOf("CardTag"), outputFormat = "CardFormat", chatBackground = "CardBackground",
+            openingBubbles = listOf(ChatTurn("assistant", "CardBubble")))
+        val story = Story(characterId = card.id, title = "test", messages = listOf(
+            Message(role = "assistant", text = "ChosenOpening"), Message(role = "user", text = "LatestTurn")))
+        val base = defaultPreset()
+        val metadata = PromptEntry("metadata", "卡片资料", "{{char}} {{creator_notes}} {{creator}} {{character_version}} {{tags}} {{chat_background}} {{opening_bubbles}}")
+        val preset = base.copy(source = base.source.changed("personality_format" to JsonPrimitive(""), "scenario_format" to JsonPrimitive("\n")),
+            entries = base.entries.map { if (it.id in setOf("main", "jailbreak")) it.copy(depth = 1) else it } + metadata)
+        val settings = Settings()
+        val turns = PromptEngine.build(card, Persona(description = "UserProfile"), preset, story, settings, emptyList())
+        val buffer = okio.Buffer()
+        AiClient().chatRequest(settings, "test", turns).body!!.writeTo(buffer)
+        val text = codec.parseToJsonElement(buffer.readUtf8()).jsonObject.getValue("messages").jsonArray
+            .joinToString("\n") { it.jsonObject.str("content") }
+        for (field in listOf("CardName", "CardDesc", "CardTemper", "CardScene", "CardExample", "CardSystem", "CardPost",
+            "CardFormat", "ChosenOpening", "LatestTurn", "UserProfile", "CardNotes", "CardAuthor", "CardVersion",
+            "CardTag", "CardBackground", "CardBubble")) assertTrue(field, field in text)
+        assertFalse("DefaultOpening" in text)
+    }
+
     @Test fun chocochipStyleOptionsShareThe文笔文风Group() {
         val chip = chocochip()
         val styles = chip.entries.filter { it.group == "文笔文风" }

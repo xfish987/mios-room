@@ -57,13 +57,16 @@ private class LocalReaderWebView(context: android.content.Context) : WebView(con
 internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes id: Int) = resources.openRawResource(id)
 
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: (String) -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null, onGreeting: ((Int) -> Unit)? = null) {
+@Composable internal fun ReaderWebContent(text: String, profile: ReadingProfile, fonts: List<ReadingFont>, modifier: Modifier = Modifier, onLongPress: (String) -> Unit = {}, onFlip: (Int) -> Unit = {}, scopeId: String = "preview", onReadingTap: () -> Unit = {}, live: Boolean = false, bridgeJson: String = "", allowRemote: Boolean = false, moduleScripts: List<String> = emptyList(), onBridgeSend: ((String) -> Unit)? = null, onBridgeDraft: ((String) -> Unit)? = null, onBridgeVariables: ((String) -> Unit)? = null, onBridgeToast: ((String) -> Unit)? = null, onBridgeSlash: ((String) -> Unit)? = null, onGreeting: ((Int) -> Unit)? = null, cardUi: Boolean = true, illustrations: List<PaintFrame> = emptyList()) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val shim = remember(context) { runCatching { context.assets.open("tavern-bridge.js").bufferedReader().use { it.readText() } }.getOrDefault("") }
     val bridge = remember(bridgeJson, shim) {
         if (bridgeJson.isBlank() || shim.isBlank()) "" else "window.__MIO__=" + bridgeJson.replace("<", "\\u003c") + ";\n" + shim
     }
-    val html = remember(text, profile, bridge, allowRemote, moduleScripts) { ReaderDocument.html(text, profile, bridge, allowRemote, moduleScripts) }
+    val localImages by rememberUpdatedState(illustrations.associate { it.file.name to it.file })
+    val html = remember(text, profile, bridge, allowRemote, moduleScripts, cardUi) {
+        ReaderDocument.html(text, profile, bridge, allowRemote, moduleScripts, cardUi = cardUi)
+    }
     val remoteAllowed by rememberUpdatedState(allowRemote)
     val longPress by rememberUpdatedState(onLongPress)
     val flip by rememberUpdatedState(onFlip)
@@ -120,6 +123,11 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                     if (request.url.scheme in setOf("data", "blob")) return null
                     val path = request.url.path.orEmpty()
                     if (request.url.scheme == "https" && request.url.host == "mio.local") {
+                        if (path.startsWith("/paintbox/")) {
+                            localImages[path.removePrefix("/paintbox/")]?.let { file ->
+                                runCatching { file.inputStream() }.getOrNull()?.let { return WebResourceResponse("image/png", null, it) }
+                            }
+                        }
                         if (path.startsWith("/assets/")) {
                             val name = path.removePrefix("/assets/").trimStart('/')
                             val mime = when (name.substringAfterLast('.', "").lowercase()) {

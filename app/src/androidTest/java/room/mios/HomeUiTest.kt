@@ -21,21 +21,20 @@ class HomeUiTest {
         }
         ui.onNodeWithContentDescription("角色操作").performClick()
         ui.onNodeWithText("新建角色卡").performClick()
-        ui.onNodeWithText("CHAT · 0").performClick()
+        ui.onNodeWithText("聊天模式 · 0").performClick()
         ui.onNodeWithContentDescription("角色操作").performClick()
         ui.onNodeWithContentDescription("全屏浏览角色").performClick()
-        ui.onNodeWithText("CHAT · 0").assertDoesNotExist()
+        ui.onNodeWithText("聊天模式 · 0").assertDoesNotExist()
         ui.onNodeWithContentDescription("角色工具").performClick()
         ui.onNodeWithText("新建聊天角色卡").performClick()
         ui.onNodeWithContentDescription("角色工具").performClick()
         ui.onNodeWithText("筛选标签").performClick()
         ui.onNodeWithText("收藏").performClick()
         ui.onNodeWithContentDescription("角色工具").performClick()
-        ui.onNodeWithText("搜索角色").performClick()
-        ui.onNodeWithContentDescription("完成搜索").performClick()
-        ui.onNodeWithContentDescription("角色工具").performClick()
+        ui.onNode(hasSetTextAction()).assertDoesNotExist()
         ui.onNodeWithText("退出全屏").performClick()
-        ui.onNodeWithText("ALL · 0").performClick()
+        ui.onNode(hasSetTextAction()).assertIsDisplayed()
+        ui.onNodeWithText("角色扮演 · 0").performClick()
         ui.onNodeWithContentDescription("角色操作").performClick()
         ui.onNodeWithText("新建角色卡").performClick()
         ui.runOnIdle { assertEquals(listOf(false, true, false), created) }
@@ -50,10 +49,10 @@ class HomeUiTest {
                     onImport = {}, onEdit = {}, onChat = {}, onOpenChat = {}, onAvatarLibrary = {}, onChooseCover = {}, onReorder = {}, onUpdate = {})
             }
         }
-        ui.onNodeWithText("Characters").assertIsDisplayed()
+        ui.onNodeWithContentDescription("CHARACTOR").assertIsDisplayed()
         ui.onNodeWithTag("character-grid").performTouchInput { swipeUp() }
         ui.onNodeWithContentDescription("角色工具").assertIsDisplayed()
-        ui.onNodeWithText("Characters").assertDoesNotExist()
+        ui.onNodeWithContentDescription("CHARACTOR").assertDoesNotExist()
         ui.onNodeWithText("寻找房间里的伙伴").assertDoesNotExist()
     }
 

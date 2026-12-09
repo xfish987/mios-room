@@ -6,6 +6,42 @@ import org.junit.Test
 import java.io.File
 
 class TavernCompatibilityTest {
+    @Test fun automaticBudgetTracksAllEnabledContent() {
+        val entry = buildJsonObject { put("content", "字".repeat(1600)); put("constant", true) }
+        fun book(rows: List<JsonObject>) = buildJsonObject { put("entries", JsonArray(rows)) }
+        val five = List(5) { entry }
+        assertEquals(8000, WorldInfo.tokenBudget(book(five)))
+        val four = five.drop(1) + entry.changed("enabled" to JsonPrimitive(false))
+        assertEquals(6400, WorldInfo.tokenBudget(book(four)))
+        assertEquals(5, WorldInfo.activated(book(five), Story(characterId = "c", title = "")).size)
+    }
+    @Test fun missingBookSettingsScaleIndependentlyOnImport() {
+        fun imported(count: Int): JsonObject {
+            val entry = """{"keys":["关键词"],"content":"${"字".repeat(512)}"}"""
+            return CharacterCards.read("""{"name":"测试","character_book":{"entries":[${List(count) { entry }.joinToString(",")}]}}""".toByteArray()).book
+        }
+        val small = imported(1)
+        val large = imported(100)
+        assertTrue(WorldInfo.scanDepth(large) > WorldInfo.scanDepth(small))
+        assertTrue(WorldInfo.tokenBudget(large) > WorldInfo.tokenBudget(small))
+        val custom = large.changed("token_budget" to JsonPrimitive(2048))
+        assertEquals(2048, WorldInfo.tokenBudget(custom))
+        assertEquals(WorldInfo.scanDepth(large), WorldInfo.scanDepth(custom))
+    }
+    @Test fun importedBookUsesEmbeddedSettingsAndEntryOverrides() {
+        val card = CharacterCards.read("""{"name":"测试","character_book":{"extensions":{"scanDepth":1,"tokenBudget":2},"entries":[
+            {"keys":["旧"],"content":"lost","order":5},
+            {"keys":["旧"],"content":"ok","order":2,"extensions":{"scanDepth":2,"position":4,"depth":7}},
+            {"constant":true,"content":"oversized content","order":1},
+            {"constant":true,"content":"yes","order":3}]}}""".toByteArray())
+        val story = Story(characterId = card.id, title = "测试", messages = listOf(
+            Message(role = "user", text = "旧"), Message(role = "assistant", text = "新")))
+        val active = WorldInfo.activated(card, story)
+        assertEquals(listOf("ok", "yes"), active.map { it.str("content") })
+        assertEquals("at_depth", WorldInfo.position(active.first()))
+        assertEquals(7, WorldInfo.depth(active.first()))
+        assertEquals(card.book, CharacterCards.cardData(card)["character_book"])
+    }
     @Test fun portablePresetRestoresEffectiveOptionsRegexAndSource() {
         val entry = PromptEntry(content = "正文", optionName = "语气", group = "风格", exclusive = true)
         val preset = Preset(entries = listOf(entry), regexScripts = listOf(buildJsonObject { put("disabled", true) }),
@@ -22,12 +58,12 @@ class TavernCompatibilityTest {
         assertEquals("a", d.latestStory("c")?.id)
         assertNull(d.latestStory("new-character"))
     }
-    @Test fun channelsKeepIndependentModelsParametersAndCachedChoices() {
+    @Test fun channelsKeepIndependentModelsParametersAndChoices() {
         val a = AiChannel(id = "a", model = "model-a", temperature = .3, models = listOf("model-a"))
         val b = AiChannel(id = "b", baseUrl = "https://custom.invalid/v1", model = "model-b", temperature = 1.2, maxTokens = 8000)
         val settings = codec.decodeFromString<Settings>(codec.encodeToString(Settings.serializer(), Settings(channels = listOf(a, b))))
         val switched = settings.withChannel(b).withChannel(a)
-        assertEquals("a", switched.activeChannelId); assertEquals(.3, switched.temperature, .0001); assertEquals(2048, switched.maxTokens)
+        assertEquals("a", switched.activeChannelId); assertEquals(.3, switched.temperature, .0001); assertEquals(4096, switched.maxTokens)
         assertEquals("model-a", switched.model); assertEquals(listOf("model-a"), switched.channels.first().models)
         assertEquals("model-b", settings.withChannel(b).model); assertEquals(8000, settings.withChannel(b).maxTokens)
     }

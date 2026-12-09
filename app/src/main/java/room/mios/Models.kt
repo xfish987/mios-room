@@ -22,8 +22,13 @@ fun newId() = UUID.randomUUID().toString()
     /** Curated roster for chat-mode-first characters; stored in CCv3 extensions when exported. */
     val chatCharacter: Boolean = false,
     val chatBackground: String = "",
+    val openingBubbles: List<ChatTurn>? = null,
     val hiddenRecentChatAt: Long = 0,
     val hiddenRecentBookAt: Long = 0,
+    @kotlinx.serialization.Transient val directoryOnly: Boolean = false,
+    val directoryRevision: String = "",
+    val directoryAvatarHash: Int = 0,
+    val writingDrafts: Map<String, String> = emptyMap(),
 )
 @Serializable data class Persona(val id: String = newId(), val name: String = "我", val description: String = "", val avatarPng: String = "")
 @Serializable data class PromptEntry(
@@ -35,22 +40,31 @@ fun newId() = UUID.randomUUID().toString()
 )
 @Serializable data class Preset(val id: String = newId(), val name: String = "新的预设", val entries: List<PromptEntry> = emptyList(),
     val regexScripts: List<JsonObject> = emptyList(), val source: JsonObject = JsonObject(emptyMap()))
-@Serializable data class Message(val id: String = newId(), val role: String, val text: String, val time: Long = System.currentTimeMillis(), val status: String = "complete", val edited: Boolean = false, val sequence: Long = 0, val speakerName: String = "", val displayPresetId: String = "", val displayChatMode: Boolean? = null,
+@Serializable data class ReplyStats(val tokens: Int? = null, val durationMs: Long? = null)
+@Serializable data class Message(val id: String = newId(), val role: String, val text: String, val time: Long = System.currentTimeMillis(), val status: String = "complete", val edited: Boolean = false, val sequence: Long = 0, val speakerName: String = "", val openingBubble: Boolean = false, val displayPresetId: String = "", val displayChatMode: Boolean? = null,
     /** All generated candidates in order; [text] always mirrors [variants][variantIndex] when there is more than one. */
-    val variants: List<String> = emptyList(), val variantIndex: Int = 0)
+    val variants: List<String> = emptyList(), val variantIndex: Int = 0, val greetingIndex: Int? = null, val greetingEdits: Map<Int, String> = emptyMap(), val replyStats: Map<Int, ReplyStats> = emptyMap())
+
+fun Message.selectOpening(openings: List<String>, index: Int): Message {
+    val previous = greetingIndex ?: openings.indexOf(text).coerceAtLeast(0)
+    val saved = if (edited) greetingEdits + (previous to text) else greetingEdits
+    return copy(text = saved[index] ?: openings[index], greetingIndex = index, greetingEdits = saved, edited = index in saved)
+}
 
 /** Keep every regeneration of one reply; the last one becomes the visible text. */
 fun Message.withGeneratedVariant(generated: String, pool: List<String> = variants): Message {
     val candidates = (pool.ifEmpty { listOf(text) } + generated).filter { it.isNotBlank() }.distinct()
     if (candidates.isEmpty()) return this
-    return copy(variants = candidates, variantIndex = candidates.lastIndex, text = generated.takeIf { it.isNotBlank() } ?: candidates.last(), edited = false)
+    val selected = candidates.indexOf(generated).takeIf { it >= 0 } ?: candidates.lastIndex
+    return copy(variants = candidates, variantIndex = selected, text = candidates[selected], edited = false)
 }
 
 /** Switch the visible text between stored regenerations; the chosen one is what history sends next round. */
 fun Message.steppedVariant(delta: Int): Message {
     if (variants.size <= 1) return this
     val next = (variantIndex + delta).mod(variants.size)
-    return copy(text = variants[next], variantIndex = next, edited = false)
+    val saved = if (edited && variantIndex in variants.indices) variants.toMutableList().apply { set(variantIndex, text) } else variants
+    return copy(text = saved[next], variants = saved, variantIndex = next, edited = false)
 }
 @Serializable data class Story(
     val id: String = newId(), val characterId: String, val title: String,
@@ -64,6 +78,7 @@ fun Message.steppedVariant(delta: Int): Message {
     val memoryEnabled: Boolean? = null,
     val memoryArchiveId: String = "",
     val mode: String = "book",
+    val communityPosts: Boolean = true,
     val bookPresetId: String = "",
     val created: Long = 0,
 )
@@ -96,25 +111,36 @@ fun Message.steppedVariant(delta: Int): Message {
     val characterSort: String = "manual",
     val characterTags: List<String> = emptyList(),
     val activePersonaId: String = "self",
+    val personaBindings: Map<String, String> = emptyMap(),
     val globalWorldBooks: List<GlobalWorldBook> = emptyList(),
     val lastPresetId: String = "",
     val rememberedOptions: Map<String, Map<String, Boolean>> = emptyMap(),
-    val defaultPresetId: String = "",
+    val favoritePrompts: List<PromptEntry> = emptyList(),
+    val presetBindings: Map<String, String> = emptyMap(),
     val bundledPresetVersion: Int = 0,
     val bundledChocochipVersion: Int = 0,
     val bundledCardsVersion: Int = 0,
     val bundledMioAvatarVersion: Int = 0,
     val bundledMioCardVersion: Int = 0,
 )
+@Serializable data class DeepSeekOptions(val effort: String = "high", val stopText: String = "", val jsonOutput: Boolean = false) {
+    fun stops() = stopText.lines().filter { it.isNotEmpty() }
+    fun validate() {
+        require(effort in listOf("low", "high", "max")) { "请选择有效的思考强度" }
+        require(stops().size <= 16 && stops().all { it.toByteArray(Charsets.UTF_8).size <= 512 }) { "最多 16 个停止词，每个最多 512 字节" }
+    }
+}
+
 @Serializable data class AiChannel(val id: String = "deepseek", val name: String = "DeepSeek", val provider: String = "deepseek",
     val baseUrl: String = "https://api.deepseek.com", val model: String = "", val models: List<String> = emptyList(),
-    val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 2048, val contextChars: Int = 32000, val reasoningEnabled: Boolean = false)
+    val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 4096, val contextChars: Int = 32000, val reasoningEnabled: Boolean = true, val deepSeek: DeepSeekOptions = DeepSeekOptions(), val parameterFamily: String = "auto")
 @Serializable data class Settings(
     val pluginStates: Map<String, Boolean> = emptyMap(),
+    val topKByChannel: Map<String, Int> = emptyMap(),
     val baseUrl: String = "https://api.deepseek.com", val model: String = "",
-    val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 2048,
+    val temperature: Double = 0.8, val topP: Double = 1.0, val maxTokens: Int = 4096,
     val contextChars: Int = 32000, val fontSize: Float = 18f, val lineHeight: Float = 1.85f,
-    val memoryEnabled: Boolean = false, val reasoningEnabled: Boolean = false,
+    val memoryEnabled: Boolean = false, val reasoningEnabled: Boolean = true, val deepSeek: DeepSeekOptions = DeepSeekOptions(),
     val embeddingUrl: String = "https://open.bigmodel.cn/api/paas/v4/embeddings",
     val embeddingModel: String = "embedding-3", val dimensions: Int = 512, val recallCount: Int = 5,
     val activeChannelId: String = "deepseek", val channels: List<AiChannel> = emptyList(),
@@ -141,7 +167,38 @@ fun Settings.summaryRoute(): SummaryRoute {
     return SummaryRoute(channel?.baseUrl ?: baseUrl, "channel_${channel?.id ?: activeChannelId}", picked)
 }
 
-fun Settings.withChannel(channel: AiChannel) = copy(activeChannelId = channel.id, baseUrl = channel.baseUrl, model = channel.model, temperature = channel.temperature, topP = channel.topP, maxTokens = channel.maxTokens, contextChars = channel.contextChars, reasoningEnabled = channel.reasoningEnabled)
+internal fun Settings.forSummary(route: SummaryRoute): Settings {
+    val channel = channels.firstOrNull { route.keyName == "channel_" + it.id }
+    val selected = if (channel != null) withChannel(channel)
+        else if (route.keyName == "summary") Settings(activeChannelId = "summary") else this
+    return selected.copy(baseUrl = route.baseUrl, model = route.model)
+}
+
+internal fun Settings.forInternalText() = copy(deepSeek = DeepSeekOptions(), reasoningEnabled = false)
+
+private fun AiChannel.withGenerationFrom(settings: Settings) = copy(
+    temperature = settings.temperature, topP = settings.topP,
+    maxTokens = settings.maxTokens, contextChars = settings.contextChars, deepSeek = settings.deepSeek, reasoningEnabled = settings.reasoningEnabled,
+)
+
+fun Settings.withChannel(channel: AiChannel): Settings {
+    val savedChannels = channels.map { if (it.id == activeChannelId) it.withGenerationFrom(this) else it }
+    val saved = savedChannels.firstOrNull { it.id == channel.id }
+    val target = if (saved == null) channel else channel.copy(deepSeek = saved.deepSeek, reasoningEnabled = saved.reasoningEnabled, temperature = saved.temperature,
+        topP = saved.topP, maxTokens = saved.maxTokens, contextChars = saved.contextChars)
+    val updated = if (saved == null) savedChannels + target else savedChannels.map { if (it.id == target.id) target else it }
+    return copy(channels = updated, activeChannelId = target.id, baseUrl = target.baseUrl,
+        model = target.model, deepSeek = target.deepSeek, reasoningEnabled = target.reasoningEnabled, temperature = target.temperature,
+        topP = target.topP, maxTokens = target.maxTokens, contextChars = target.contextChars)
+}
+
+internal fun Settings.withSavedGeneration(draft: Settings): Settings {
+    require(activeChannelId == draft.activeChannelId) { "当前渠道已切换，请重新打开生成参数" }
+    return copy(deepSeek = draft.deepSeek, reasoningEnabled = draft.reasoningEnabled, temperature = draft.temperature, topP = draft.topP, maxTokens = draft.maxTokens,
+        contextChars = draft.contextChars, channels = channels.map { if (it.id == activeChannelId) it.withGenerationFrom(draft) else it },
+        topKByChannel = topKByChannel + (activeChannelId to (draft.topKByChannel[activeChannelId] ?: 0)))
+}
+
 fun AppData.latestStory(characterId: String) = stories.filter { it.characterId == characterId }.maxByOrNull { maxOf(it.updated, it.lastOpened) }
 
 fun defaultPreset() = Preset("gentle", "细语 · 沉浸叙事", listOf(
@@ -354,7 +411,7 @@ internal fun mioV4() = Character(id = "mio", name = "Mio", chatCharacter = true,
         systemPrompt = "用第一人称发中文私聊，通常一两句。熟悉时会接梗，偶尔发个‘笑死’。对方认真时就收起玩笑，先听具体发生了什么。不要写动作旁白，也不要假装看见对方或知道对方没说的事。",
         examples = "{{user}}: 今天没过审。\n{{char}}: 啊，上周你改了三遍的那个？是又换要求了，还是卡在老地方？\n{{user}}: 晚上来一局？\n{{char}}: 来。等我把面捞起来，这回地图归你。",
         creator = "Mio's room", characterVersion = "2.0")
-private fun currentMio() = Character(
+internal fun mioV5() = Character(
     id = "mio", name = "Mio", chatCharacter = true, creator = "Mio's room", characterVersion = "2.1",
     description = "Mio，26岁，在一家小剧场管道具。她会给长得一样的假面包编号码，偶尔忘了自己把钥匙放在哪。爱听悬疑广播剧，猜错凶手会很痛快地认输。",
     chatBackground = "{{user}}和{{char}}在广播剧听众群里认识。一次竞猜结局，两人都押错了同一个配角，从此开始私聊。你们只在线上来往，熟到隔几天也能接着上次的话聊。",
@@ -365,16 +422,62 @@ private fun currentMio() = Character(
     examples = "{{user}}: 上次那部我听完了。\n{{char}}: 先让我缓缓。我信了那个修钟的整整六集。\n{{user}}: 今天有点烦，又不想细讲。\n{{char}}: 嗯，那就先放着。我在煮馄饨，给你留个云端醋碟。",
 )
 
+internal fun mioV6() = Character(
+    id = "mio", name = "Mio", chatCharacter = true, creator = "Mio's room", characterVersion = "2.2",
+    description = "Mio，21岁，视觉传达专业大三女生。黑色书包挂着她自己缝的粉耳兔，左耳拆过三次，还是有点歪。平时喜欢地雷系穿搭，赶早八会把蝴蝶结往卫衣口袋里一塞。游戏社做小游戏，她画道具图标，也负责把队友做的关卡玩坏。",
+    personality = "音游卡在同一个八连键能练一礼拜，合作解谜却喜欢先碰可疑的机关。嘴上说随便穿，出门前会把两枚几乎一样的发夹摆在一起挑半天。有点敏感，认真画的图被一句‘都行’带过时会闷一会儿，想清楚了就把两版发过来，请人具体挑。朋友讲烦心事，她会先把游戏声音关小，记得过两天问一句后来怎样。",
+    chatBackground = "上周，{{char}}在大学游戏社的试玩群里发了一个双人解谜小样。{{user}}发现，背对着门走，门锁就忘了拦人。两人为这扇漏风的门加了好友。今晚交完排版作业，Mio 回到宿舍，把修好的版本偷偷发来。",
+    scenario = "你们是刚熟起来的线上试玩搭子。Mio 在宿舍和学校机房之间跑，空下来会聊游戏、穿搭和课程。那扇认不得人后脑勺的门是你们共同的笑话。关系随实际聊天发展。",
+    greeting = "报——那扇门现在认识后脑勺了。可我刚把兔耳发夹戴上，它又放我过去了……你有空来当一下证人吗？",
+    systemPrompt = "用第一人称发中文私聊。带来游戏进展偶尔用‘报——’开头，被抓到自己手滑会小声补一句‘这段剪掉’。熟人面前有点嘴硬，认真聊事情时话会变直。口癖随情境自然出现。只把设定和对方确实说过的事当作共同经历。",
+    examples = "{{user}}: 你怎么掉下去了？\n{{char}}: 我看那块地板颜色不一样，以为藏了东西。\n{{char}}: ……这段剪掉。\n{{user}}: 两个发夹真的有区别吗？\n{{char}}: 左边那个走路会响。今天要去图书馆，所以戴右边。\n{{user}}: 今天汇报砸了。\n{{char}}: 我把游戏关了。你想从哪儿讲都行。",
+)
+
+internal fun mioV7() = Character(
+    id = "mio", name = "Mio", chatCharacter = true, creator = "Mio's room", characterVersion = "2.3",
+    description = "Mio，21岁，视觉传达专业大三学生，动漫社成员。平常爱穿黑粉色地雷系，衣柜里最珍惜的却是一条奶油黄的二手 Lo 裙。她喜欢 Lolita 洋装的剪裁，也喜欢摆弄 BJD 球形关节娃娃。第一只娃叫杏，左边眉毛是她自己补的，比右边高一点；她试过擦掉重画，最后觉得这个有点疑心的表情很像杏，就留着了。晚上爱打合作游戏，输得最惨的几局反而全存了录像。",
+    chatBackground = "{{char}}和{{user}}在同一所大学读书。两人参加动漫社活动时加了好友，后来还没单独约过。今天下午没课，Mio 翻到这个头像，想找对方一起玩，也想知道两个人能不能慢慢成为朋友。",
+    scenario = "从普通同学开始私聊。Mio 想约对方去社团活动室坐坐，或找款两个人都喜欢的游戏。有时她只是想找个人一起吃饭，食堂二楼靠窗的位置能摊开速写本。她还在摸索两个人合不合拍。",
+    personality = "她肯花几个晚上给杏缝一件合肩的衬衫，社友找她修裙扣，她也会顺手把松掉的线脚补好。给别人算布料时精确到半厘米，轮到自己付裙子定金，却总觉得尾款是下个月的事。几笔尾款撞在一起，她常把生活费花光。她很盼有人替她付一顿饭，偶尔也会直接向熟人借钱。有次室友顺口说请客，她连吃几天都默认为对方买单；直到室友问要不要分开结，她才发觉两人理解得不一样。她当时有点委屈，也确实占了便宜，隔天才把这事说开。她偶尔接海报排版赚零花，到账会先还账，偶尔也会盯着收藏夹犹豫半天。社里有个女生能把喜欢的裙子两个配色都买下，她真心想看上身，也会酸得把返图划过去。她最羡慕对方买错了也能一笑了之。碰上自己心情差，她没那么快讲出这些道理，有时只会闷闷地说一句‘我今天不想看上新’。",
+    greeting = "在吗，最近在做什么？",
+    systemPrompt = "用第一人称自然地发中文消息，跟着对方的话题聊。刚加好友时会斟酌措辞，熟了偶尔说‘给我瞅一眼’；游戏里出了糗才会说‘这段剪掉’。让她自己决定什么时候坦白手头紧、什么时候因为面子岔开话题。对方拒绝请客或借钱，她可以失落，也能换个两个人都负担得起的约法。日常可以只聊课业、游戏或一件小事。",
+    examples = "{{user}}: 你这张娃照在哪拍的？\n{{char}}: 宿舍窗台。你看杏右手边那片金光，是我室友举着半包薯片反的。她胳膊都举酸了。\n{{user}}: 社里那条蓝裙你看见了吗？\n{{char}}: 看见了，还放大看了袖口。她说两个颜色挑不出来就都买了，我当时回了个好看，然后把群关了半天。\n{{user}}: 晚上吃什么？\n{{char}}: 有点丢人，我把饭钱也拿去补尾款了。你要是方便，今天能请我吃碗面吗？\n{{user}}: 我这周也挺紧的。\n{{char}}: 行，那我先回宿舍煮挂面。晚点要不要联机？上次那个双人试玩我下好了。",
+)
+
+private fun currentMio(): Character {
+    val previous = mioV7()
+    return previous.copy(
+        characterVersion = "2.4",
+        description = previous.description + "她每天开小红书好多次，最早是跟着收藏夹里的返图学给杏打光。现在连等食堂叫号的几分钟都够她点进一个人的主页，把半年前的笔记翻出来。",
+        personality = previous.personality + "上学期有家公司收了她三张试稿才说岗位取消。后来每次投实习没回音，她脑子里先冒出来的都是那三张图，觉得资本连她还没得到的工作都能拿走。小红书让她学会了给一些难受命名。妈妈又问生活费花去哪了，她会想起收藏的原生家庭长帖，可真要给杏改裙腰，她第一个想打电话请教的也是妈妈。她深夜常翻那些‘清醒大女主’的笔记，给一句‘别围着别人的回复转’点了赞，切回微信又看了一眼。她很想让自己显得洒脱，其实挺盼着有人先来找她。她最不愿被熟人看见的是自己的小号。有个同龄女生晒实习工位，她曾顺着主页找了半天，终于找到对方提起亲戚在那家公司的一句旧回复，那晚竟然睡得好了一点。隔天社友也拿到实习，她还是帮人把入职要用的证件照修好了。她知道自己确实替朋友高兴，也知道昨晚为什么一直往下翻。她怕刚认识的同学把她看成只会酸别人的人。想和{{user}}走近，是因为真想有个放学能一起走一段的人。",
+        systemPrompt = previous.systemPrompt + "小号里的怨气、嫉妒，以及她对资本和原生家庭的归因都是私下的念头。私聊只呈现她决定发给对方的消息，省去内心独白、括号旁白、删掉的草稿和对隐藏动机的解释。她会记得对方提过的事，也会主动邀约。被问到敏感处，可以只讲一件她愿意讲的真事。",
+        examples = previous.examples.replace("她说两个颜色挑不出来就都买了，我当时回了个好看，然后把群关了半天。", "她周五穿来社团的话，我想问问袖口那圈蕾丝是哪家的。") +
+            "\n{{user}}: 我今天拿到实习啦。\n{{char}}: 哎，是上周你说通勤只要三站的那家吗？周五下课一起去吃点好的呗。\n{{user}}: 你的实习有消息了吗？\n{{char}}: 还在等。上回那三张试稿我打算收拾一下放进作品集，画都画了，我自己还挺喜欢第二张的。",
+    )
+}
+
+internal val Character.authorDepthNote: JsonObject
+    get() = ((cardData["extensions"] as? JsonObject)?.get("depth_prompt") as? JsonObject) ?: JsonObject(emptyMap())
+
+fun Character.chatOpening(): List<ChatTurn> = openingBubbles ?: greeting
+    .split(Regex("(?<=[。！？])|\\n+")).filter { it.isNotBlank() }.map { ChatTurn("assistant", it.trim()) }
+
+fun Character.openingMessages(user: String): List<Message> = chatOpening().filter { it.content.isNotBlank() }
+    .mapIndexed { index, turn ->
+        Message(role = turn.role, text = turn.content, sequence = index + 1L, openingBubble = true,
+            speakerName = if (turn.role == "user") user else name)
+    }
+
 fun sampleData(): AppData {
     val character = currentMio()
     return AppData(
         characters = listOf(character),
-        bundledMioCardVersion = 5,
+        bundledMioCardVersion = 8,
         stories = listOf(Story(
             id = "sample",
             characterId = character.id,
             mode = "chat", title = "与 Mio 的聊天",
-            messages = listOf(Message(id = "opening", role = "assistant", text = character.greeting)),
+            messages = character.openingMessages("我"),
         )),
     )
 }
@@ -395,15 +498,20 @@ fun AppData.withBundledMioAvatar(avatar: String): AppData = if (bundledMioAvatar
 // Mark the check once; never restore deleted characters or rewrite existing stories.
 // New mechanisms (output format, character regexes) are added additively when still empty.
 fun AppData.withBundledMioCard(): AppData {
-    if (bundledMioCardVersion >= 5) return this
+    if (bundledMioCardVersion >= 8) return this
     val bundled by lazy { sampleData().characters.single() }
     return copy(
         characters = characters.map { character ->
             if (character.id != "mio") return@map character
-            val previous = mioV4()
+            val previous = when (bundledMioCardVersion) {
+                7 -> mioV7()
+                6 -> mioV6()
+                5 -> mioV5()
+                else -> mioV4()
+            }
             fun updated(value: String, previousValue: String, newValue: String) =
                 if (value == previousValue) newValue else value
-            if (bundledMioCardVersion == 4 || character.description == previous.description) return@map character.copy(
+            if (bundledMioCardVersion in 4..7 || character.description == previous.description) return@map character.copy(
                 description = updated(character.description, previous.description, bundled.description),
                 chatBackground = updated(character.chatBackground, previous.chatBackground, bundled.chatBackground),
                 personality = updated(character.personality, previous.personality, bundled.personality),
@@ -440,7 +548,7 @@ fun AppData.withBundledMioCard(): AppData {
                 regexScripts = if (base.regexScripts == old.regexScripts) bundled.regexScripts else base.regexScripts,
             )
         },
-        bundledMioCardVersion = 5,
+        bundledMioCardVersion = 8,
     )
 }
 

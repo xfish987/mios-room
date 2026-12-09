@@ -18,13 +18,14 @@ class BundledMioCardTest {
         val data = AppData(characters = listOf(legacy)).withBundledMioCard()
         val mio = data.characters.single()
         assertEquals(bundled.greeting, mio.greeting)
-        assertTrue(mio.greeting.contains("钥匙"))
+        assertTrue(mio.description.contains("21岁"))
+        assertEquals("在吗，最近在做什么？", mio.openingMessages("我").single().text)
         assertEquals(bundled.outputFormat, mio.outputFormat)
         assertTrue(mio.chatCharacter)
         assertTrue(mio.regexScripts.isEmpty())
         assertEquals(emptyList<String>(), mio.tags)
-        assertEquals("2.1", mio.characterVersion)
-        assertEquals(5, data.bundledMioCardVersion)
+        assertEquals("2.4", mio.characterVersion)
+        assertEquals(8, data.bundledMioCardVersion)
     }
 
     @Test fun upgradeFrom059PreservesPersonalDataAndCustomFields() {
@@ -33,7 +34,15 @@ class BundledMioCardTest {
         val data = AppData(characters = listOf(old), stories = listOf(story), bundledMioCardVersion = 4,
             memories = listOf(Memory(storyId = story.id, content = "记住这件事")))
         val expected = bundled.copy(greeting = old.greeting, avatarPng = old.avatarPng)
-        assertEquals(data.copy(characters = listOf(expected), bundledMioCardVersion = 5), data.withBundledMioCard())
+        assertEquals(data.copy(characters = listOf(expected), bundledMioCardVersion = 8), data.withBundledMioCard())
+    }
+
+    @Test fun gameClubCardUpgradesToAnimeClubWithOneGreeting() {
+        val previous = mioV6()
+        val result = AppData(characters = listOf(previous), bundledMioCardVersion = 6).withBundledMioCard()
+        assertEquals(bundled, result.characters.single())
+        assertTrue(bundled.chatBackground.contains("动漫社"))
+        assertEquals("在吗，最近在做什么？", bundled.openingMessages("我").single().text)
     }
 
     @Test fun editedCardKeepsUserTextButGainsNewMechanisms() {

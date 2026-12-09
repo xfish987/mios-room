@@ -45,6 +45,43 @@ class BookReaderTest {
         } }
     }
 
+    @Test fun sceneTimeInReaderWebView() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val card = org.json.JSONObject(context.assets.open("cards/m-Build_.json").bufferedReader().use { it.readText() }).getJSONObject("data")
+        story.value = story.value.copy(messages = listOf(Message(role = "assistant", text = "她顿了顿" + card.getJSONArray("alternate_greetings").getString(1).substringAfterLast("她顿了顿"))))
+        open()
+        awaitText("2020年4月6日")
+        assertEquals("true", evaluate("document.querySelector('time.room-scene-time').innerText.includes('赤羽·廉租公寓走廊')"))
+        snapshot("mios-0.5.43-scene")
+    }
+
+    @Test fun greetingWithEmojiKeepsEmphasisAndParagraphIndent() {
+        val source = """
+            <content>
+            ***测试~测试🥰测试🥵测试💋👅💧，测试~***
+            ~~删除线示例~~
+            窗外的雨停了，展厅里安静下来。她收起手里的书，转身看向门口。
+            我停在一枚巨大的化石面前，抬头看了许久。
+            </content>
+        """.trimIndent()
+        character = character.copy(greeting = source)
+        story.value = story.value.copy(messages = listOf(Message(role = "assistant", text = source)))
+        open()
+        awaitText("测试~测试")
+        assertEquals("true", evaluate("""(() => {
+            const bold = document.querySelector('em strong, strong em');
+            if (!bold || getComputedStyle(bold).fontStyle !== 'italic') return false;
+            if (bold.querySelector('del') || !bold.textContent.endsWith('~')) return false;
+            const deleted = document.querySelector('del');
+            if (deleted?.textContent !== '删除线示例' || !getComputedStyle(deleted).textDecorationLine.includes('line-through')) return false;
+            for (let e = bold; e; e = e.parentElement)
+                if (getComputedStyle(e).textDecorationLine.includes('line-through')) return false;
+            const paragraphs = [...document.querySelectorAll('p')].filter(p => p.textContent.trim());
+            return paragraphs.length >= 3 && paragraphs.every(p => parseFloat(getComputedStyle(p).textIndent) > 0);
+        })()"""))
+        snapshot("opening-literal-tildes")
+    }
+
     @Test fun swipesDirectoryAndLastPageNavigateRealMessages() {
         open()
         ui.onNodeWithText("03 / 03").assertIsDisplayed()
@@ -223,6 +260,10 @@ class BookReaderTest {
         val source = """
             “雨停了。” *轻轻翻页* **故事继续**
 
+            <status_bar>
+            「日文」 "英文" ***你好***
+            </status_bar>
+
             ```html
             <button id="button" onclick="this.textContent='已回应'">回应</button>
             <div id="animated">光影</div>
@@ -237,6 +278,8 @@ class BookReaderTest {
         assertTrue(evaluate("getComputedStyle(document.getElementById('animated')).animationName").contains("pulse"))
         assertTrue(evaluate("getComputedStyle(document.querySelector('.room-dialogue')).color").contains("18, 52, 86"))
         assertTrue(evaluate("getComputedStyle(document.querySelector('strong')).fontWeight").contains("800"))
+        assertTrue(evaluate("document.querySelectorAll('status_bar .room-dialogue').length === 2") == "true")
+        assertTrue(evaluate("getComputedStyle(document.querySelector('status_bar em strong')).fontStyle === 'italic'") == "true")
         evaluate("document.getElementById('button').click()")
         awaitText("已回应")
         val view = webView()

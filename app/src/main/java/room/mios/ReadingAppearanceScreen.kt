@@ -56,7 +56,12 @@ internal val stardustGradient = androidx.compose.ui.graphics.Brush.linearGradien
 @Composable fun ReadingAppearanceScreen(original: Settings, vm: MioViewModel, onBack: () -> Unit, previewStory: Story? = null) {
     val data by vm.data.collectAsStateWithLifecycle()
     val story = previewStory ?: data.stories.maxByOrNull { it.updated }
-    val character = data.characters.find { it.id == story?.characterId } ?: data.characters.firstOrNull() ?: Character(name = "Mio")
+    val summary = data.characters.find { it.id == story?.characterId } ?: data.characters.firstOrNull() ?: Character(name = "Mio")
+    val character = key(summary.id, summary.directoryRevision) {
+        produceState<Character?>(if (summary.directoryOnly) null else summary) { value = vm.fullCharacter(summary) }.value
+    }
+    if (character == null) { RoomLoadingScreen(); return }
+
     val persona = data.personas.find { it.id == story?.personaId } ?: data.personas.firstOrNull()
     ReadingAppearanceEditor(original, character, persona, story,
         onSave = vm::saveReadingProfile, onActivate = vm::activateReadingProfile,
@@ -170,6 +175,9 @@ internal val stardustGradient = androidx.compose.ui.graphics.Brush.linearGradien
             OutlinedButton(onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("从本机选择背景") }
         }
         if (draft.backgroundId == "solid") item { AppearanceColor("背景颜色", draft.backgroundColor) { draft = draft.copy(backgroundColor = it) } }
+        item { AppearanceHeading("回复统计") }
+        item { ToggleRow("显示回复 Token 数", draft.showReplyTokens) { draft = draft.copy(showReplyTokens = it) } }
+        item { ToggleRow("显示回复耗时", draft.showReplyDuration) { draft = draft.copy(showReplyDuration = it) } }
         item { AppearanceHeading("头像背景") }
         item { ToggleRow("我的消息背景显示我的头像", draft.showPortrait) { draft = draft.copy(showPortrait = it) } }
         item { ToggleRow("角色消息背景显示角色头像", draft.showCharacterPortrait) { draft = draft.copy(showCharacterPortrait = it) } }

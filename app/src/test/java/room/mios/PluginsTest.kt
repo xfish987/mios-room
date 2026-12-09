@@ -13,7 +13,7 @@ class PluginsTest {
     @Test fun registryDefaultsOverridesAndOldSettings() {
         val settings = codec.decodeFromString<Settings>("{}")
         assertTrue(settings.pluginStates.isEmpty())
-        assertEquals(listOf("tavern-helper", "shujuku", "twintail", "prompt-template", "mvu", "stscript", "remote-assets"), PluginManifests.builtIns.map { it.id })
+        assertEquals(listOf("witch-paintbox", "card-regex", "card-ui", "tavern-helper", "shujuku", "twintail", "prompt-template", "mvu", "stscript", "remote-assets"), PluginManifests.builtIns.map { it.id })
         PluginManifests.builtIns.forEach { assertEquals(it.defaultEnabled, PluginManifests.enabled(settings, it.id)) }
         val off = settings.copy(pluginStates = mapOf("remote-assets" to false, "mvu" to true))
         assertFalse(PluginManifests.enabled(off, "remote-assets"))

@@ -11,6 +11,16 @@ class ReadingAppearanceTest {
         assertEquals("标题", doc.selectFirst("h4 > strong")?.text())
         assertEquals("正文", doc.selectFirst("p")?.text())
     }
+    @Test fun refreshedDefaultsApplyOnlyWhenThereIsNoSavedAppearance() {
+        val fresh = Settings().activeReadingProfile()
+        assertEquals(16f, fresh.fontSize)
+        assertEquals(1.5f, fresh.lineHeight)
+        assertEquals(14f, fresh.paragraphSpacing)
+        val old = fresh.copy(fontSize = 18f, lineHeight = 1.85f, paragraphSpacing = 14f)
+        val saved = Settings().withReadingProfile(old, true)
+        assertEquals(old, codec.decodeFromString<Settings>(codec.encodeToString(saved)).activeReadingProfile())
+    }
+
     @Test fun legacyPreferencesKeepTypographyWhenCreatingFirstProfile() {
         val old = codec.decodeFromString<Settings>("""{"fontSize":23,"lineHeight":2.1}""")
         assertEquals(23f, old.activeReadingProfile().fontSize)

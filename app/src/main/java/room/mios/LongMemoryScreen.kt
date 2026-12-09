@@ -86,7 +86,7 @@ private fun taskStatus(status: String) = mapOf("pending" to "等待整理", "run
                             }
                         }
                     }
-                    item { ToggleRow("自动整理较早对话", config.memoryAutoOrganize) { vm.saveSettings(config.copy(memoryAutoOrganize = it), null, null) }; Note("开启后，进入会话时仅在本机归档，回复完成后可自动整理较早的对话；总结与向量保存在本机，只有整理和补齐向量时才调用 API。") }
+                    item { ToggleRow("自动整理较早对话", config.memoryAutoOrganize) { vm.setMemoryAutoOrganize(it) }; Note("开启后，进入会话时仅在本机归档，回复完成后可自动整理较早的对话；总结与向量保存在本机，只有整理和补齐向量时才调用 API。") }
                     item {
                         Surface(color = Color(0x99FFF9FF), shape = RoundedCornerShape(20.dp)) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -11,6 +11,9 @@ const val MEMORY_PLUGIN_NAME = "龙血玄黄·数据库"
 
 object PluginManifests {
     val builtIns = listOf(
+        PluginManifest("witch-paintbox", "魔女画匣", "0.1.0 · 本地适配", "使用 NovelAI 或 OpenAI 兼容接口为场景绘图。", listOf("文生图"), defaultEnabled = false),
+        PluginManifest("card-regex", "角色卡正则", "1.0", "按角色卡规则处理聊天显示、发送给模型的对话和世界书。", listOf("文本替换")),
+        PluginManifest("card-ui", "角色卡 UI 渲染", "1.2", "在阅读页显示角色正则生成的 HTML 面板，并将时间地点标签排成状态栏。", listOf("本地消息显示")),
         PluginManifest("tavern-helper", "Tavern Helper 兼容宿主", "1.0.0", "运行角色卡自带的模块脚本，提供常用卡片接口。", listOf("card-scripts")),
         PluginManifest("shujuku", MEMORY_PLUGIN_NAME, "本地版 1", "在存档中维护人物、关系与剧情。发送时按相关性召回，总结与向量共用记忆模型设置。", listOf("本地记忆表"), defaultEnabled = false),
         PluginManifest("twintail", "双马尾插件", "5.0.14 · 本地适配", "仅用于 Gemini 聊天生成。达到输出上限或正常结束时仍有未闭合的 Markdown 代码块，最多追加一次续写请求，合并为同一条回复。", listOf("截断恢复"), defaultEnabled = false),
@@ -19,6 +22,8 @@ object PluginManifests {
         PluginManifest("stscript", "STscript 解释器", "1.0.0", "执行常用斜杠命令、变量与管线；不支持完整酒馆语言。", listOf("slash-commands")),
         PluginManifest("remote-assets", "远程素材与模块", "1.0.0", "允许消息页加载 HTTPS 图片、字体、CDN 与模块。", listOf("network")),
     )
+
+    fun regexScripts(character: Character, settings: Settings) = if (enabled(settings, "card-regex")) character.regexScripts else emptyList()
 
     fun enabled(settings: Settings, id: String, story: Story? = null): Boolean =
         if (id == "shujuku") story?.memoryEnabled ?: settings.memoryEnabled else builtIns.firstOrNull { it.id == id }?.let { settings.pluginStates[id] ?: it.defaultEnabled } ?: false

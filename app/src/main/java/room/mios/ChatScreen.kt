@@ -40,8 +40,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onSettings: () -> Unit, onOpenStory: (String) -> Unit, onPersonas: () -> Unit = {}) {
-    val character = data.characters.find { it.id == story.characterId } ?: return
+@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onOpenStory: (String) -> Unit, onPersonas: () -> Unit = {}) {
+    val summary = data.characters.find { it.id == story.characterId } ?: return
+    val character = key(summary.id, summary.directoryRevision) {
+        produceState<Character?>(if (summary.directoryOnly) null else summary) { value = vm.fullCharacter(summary) }.value
+    }
+    if (character == null) { RoomLoadingScreen(); return }
+
     val persona = data.personas.find { it.id == story.personaId }
     val preset = data.presets.find { it.id == story.presetId } ?: data.presets.first()
     val running by vm.runningStory.collectAsStateWithLifecycle()
@@ -81,6 +86,7 @@ import kotlinx.coroutines.launch
             onBack = { flushDraft(); onBack() }, onMenu = { menu = true }, onOptions = { options = true },
             onMessage = { if (running != story.id) selected = it },
             onVariant = { message, delta -> vm.switchVariant(story.id, message.id, delta) },
+            onNoteReply = { id, post, floor, target, text -> vm.replyToNote(story.id, id, post, floor, target, text) },
         )
     } else {
     var renaming by rememberSaveable(story.id) { mutableStateOf(false) }
@@ -106,7 +112,7 @@ import kotlinx.coroutines.launch
             if (next != null) vm.updateStory(story.id) { current ->
                 val first = current.messages.singleOrNull()
                 if (current.characterId == character.id && first?.role == "assistant" && first == story.messages.firstOrNull())
-                    current.copy(messages = listOf(first.copy(text = next, edited = false))) else current
+                    current.copy(messages = listOf(first.selectOpening(listOf(character.greeting) + character.alternateGreetings, index))) else current
             }
         },
         onWorkshopSave = { original, patch -> vm.saveWorkshop(story.id, original, patch) },
@@ -119,6 +125,7 @@ import kotlinx.coroutines.launch
             Text("这一段故事", fontFamily = RoomSerif, fontSize = 20.sp, color = Ink, modifier = Modifier.padding(bottom = 8.dp))
             MenuRow("sliders", "插件", "管理开关与当前会话的记忆表") { flushDraft(); menu = false; panel = "plugins" }
             MenuRow("people", "切换用户角色", persona?.name ?: "选择身份") { flushDraft(); menu = false; onPersonas() }
+            if (CommunityIntent.supported(story)) ToggleRow("聊到社区趣事时转发帖子", story.communityPosts) { enabled -> vm.updateStory(story.id) { it.copy(communityPosts = enabled) } }
             val inChat = story.mode == "chat"
             MenuRow(if (inChat) "book" else "chat", if (inChat) "回到阅读" else "去聊天", if (inChat) "打开这位角色最近的一段故事" else "打开最近聊天，没有就新建一段") {
                 menu = false
@@ -129,11 +136,12 @@ import kotlinx.coroutines.launch
                 MenuRow("book", "换一个开场白", "在首个开场白与 ${character.alternateGreetings.size} 个备选开场白之间切换") {
                     menu = false
                     val all = listOf(character.greeting) + character.alternateGreetings
-                    val next = all[(all.indexOf(story.messages[0].text) + 1).mod(all.size)]
-                    vm.updateStory(story.id) { it.copy(messages = listOf(it.messages[0].copy(text = next, edited = false))) }
+                    val next = ((story.messages[0].greetingIndex ?: all.indexOf(story.messages[0].text)) + 1).mod(all.size)
+                    vm.updateStory(story.id) { it.copy(messages = listOf(it.messages[0].selectOpening(all, next))) }
                 }
             }
             listOf("model" to ("sliders" to "AI模型"), "presets" to ("sliders" to "切换预设"), "conversations" to ("book" to "会话管理"), "world" to ("library" to "世界书管理"), "character" to ("people" to "角色卡编辑"), (if (inChat) "chatAppearance" to ("chat" to "聊天外观") else "reading" to ("reading" to "阅读外观"))).forEach { (destination, item) ->
+                if (inChat && destination == "presets") return@forEach
                 MenuRow(item.first, item.second, when (destination) {
                     "model" -> settings.model.ifBlank { "选择聊天模型" }
                     "presets" -> "选择当前会话使用的提示词预设"
@@ -150,7 +158,7 @@ import kotlinx.coroutines.launch
     if (options) PresetOptionsDialog(story, preset, { options = false }, {
         options = false
         flushDraft()
-        onSettings()
+        if (story.mode == "chat") onPersonas() else panel = "presets"
     }) { entry, enabled -> vm.toggleOption(story.id, preset, entry, enabled) }
     when (panel) {
         "model", "channels" -> Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -180,7 +188,7 @@ import kotlinx.coroutines.launch
             RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { PresetPickerScreen(story, data, vm) { panel = null } } }
         }
         "conversations" -> ConversationManager(character, story, data, vm, { panel = null }, { id -> panel = null; onOpenStory(id) }, { panel = null; onBack() })
-        "world", "character" -> CharacterEditor(character, onCopyGlobal = vm::copyGlobalBook, onClose = { panel = null }, onSave = { vm.saveCharacter(it); panel = null }, initialPage = if (panel == "world") 1 else 0)
+        "world", "character" -> CharacterEditor(character, generateOpening = vm::generateOpening, onCopyGlobal = vm::copyGlobalBook, onClose = { panel = null }, onSave = { vm.saveCharacter(it); panel = null }, initialPage = if (panel == "world") 1 else 0)
         "chatAppearance" -> if (story.mode == "chat") Dialog(onDismissRequest = { panel = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             RoomBackdrop { Box(Modifier.fillMaxSize().systemBarsPadding()) { ChatAppearanceScreen(settings, vm) { panel = null } } }
         }
@@ -201,7 +209,7 @@ import kotlinx.coroutines.launch
         }
     }
     editing?.let { message -> TextEditorDialog("编辑消息", message.text, onClose = { editing = null }, onSave = { vm.editMessage(story.id, message, it); editing = null }) }
-    deletion?.let { message -> AlertDialog(onDismissRequest = { deletion = null }, title = { Text("删除这条消息？") }, text = { Text("关联记忆将失效，避免引用已删除的内容。") }, confirmButton = { TextButton(onClick = { vm.editMessage(story.id, message, null); deletion = null }) { Text("删除") } }, dismissButton = { TextButton(onClick = { deletion = null }) { Text("取消") } }) }
+    deletion?.let { message -> AlertDialog(onDismissRequest = { deletion = null }, title = { Text(if (message.variants.size > 1) "仅删除第 ${message.variantIndex + 1} 个回复版本？" else "删除这条消息？") }, text = { Text("关联记忆将失效，避免引用已删除的内容。") }, confirmButton = { TextButton(onClick = { vm.editMessage(story.id, message, null); deletion = null }) { Text("删除") } }, dismissButton = { TextButton(onClick = { deletion = null }) { Text("取消") } }) }
 }
 
 /** One real message per page. Vertical scroll belongs to each page, horizontal scroll to the book. */
@@ -221,7 +229,7 @@ import kotlinx.coroutines.launch
 ) {
     val messages = story.messages
     val openings = remember(character.greeting, character.alternateGreetings) { listOf(character.greeting) + character.alternateGreetings }
-    val openingIndex = openings.indexOf(messages.singleOrNull()?.text)
+    val openingIndex = messages.singleOrNull()?.greetingIndex ?: openings.indexOf(messages.singleOrNull()?.text).coerceAtLeast(0)
     val chooseOpening = onGreeting != null && openings.size > 1 && messages.singleOrNull()?.role == "assistant" && !generating
     fun stepOpening(delta: Int) { onGreeting?.invoke((openingIndex + delta).mod(openings.size)) }
     val pager = rememberPagerState(initialPage = messages.lastIndex.coerceAtLeast(0), pageCount = { messages.size.coerceAtLeast(1) })
@@ -236,6 +244,8 @@ import kotlinx.coroutines.launch
     var sessionView by remember { mutableStateOf<CardSessionWebView?>(null) }
     var cardCommands by remember(story.id) { mutableStateOf(emptyList<CardCommand>()) }
     var commandDialog by rememberSaveable(story.id) { mutableStateOf(false) }
+    var editingReminder by rememberSaveable(story.id) { mutableStateOf(false) }
+    var advancedTools by remember(story.id, commandDialog) { mutableStateOf(false) }
     var customCommand by rememberSaveable(story.id) { mutableStateOf("") }
     val injections = remember(story.id) { CardSession.GenerationInjections() }
     val latestSessionView by rememberUpdatedState(sessionView)
@@ -307,7 +317,7 @@ import kotlinx.coroutines.launch
                 }
             }
             Row {
-                if (onWorkshopSave != null || cardCommands.isNotEmpty()) IconButton(onClick = { commandDialog = true }, modifier = Modifier.testTag("card-commands")) { Glyph("sparkles", "卡片命令", tint = readingInk) }
+                if (onWorkshopSave != null || cardCommands.isNotEmpty()) IconButton(onClick = { commandDialog = true }, modifier = Modifier.testTag("card-commands")) { Glyph("sparkles", "星星工坊", tint = readingInk) }
                 IconButton(onClick = { directory = true }) { Glyph("directory", "阅读目录", tint = readingInk) }
                 IconButton(onClick = onMenu) { Glyph("more", "故事菜单", tint = readingInk) }
             }
@@ -329,12 +339,12 @@ import kotlinx.coroutines.launch
                 val text = if (streaming) live.takeIf { generating && it.isNotBlank() }
                     ?: lastVisible.ifBlank { message.text } else message.text
                 SideEffect { if (streaming && text.isNotBlank()) lastVisible = text }
-                val readable = remember(text, preset.regexScripts, displayPresets, character.id, character.regexScripts, persona?.name, character.name, messages.size, message.edited) {
+                val readable = remember(text, preset.regexScripts, displayPresets, settings.pluginStates, character.id, character.regexScripts, persona?.name, character.name, messages.size, message.edited) {
                     val placement = if (message.role == "user") 1 else 2
                     val depth = messages.lastIndex - index
                     val macros = TavernMacros(mapOf("char" to character.name, "user" to (persona?.name ?: "我")))
                     val byPreset = displayMessageText(message, text, index, messages.lastIndex, preset, displayPresets, character, persona)
-                    displayNames(TavernRegex.apply(byPreset, character.regexScripts, placement, true, depth, edited = message.edited, macros = macros), character, persona)
+                    displayNames(TavernRegex.apply(byPreset, PluginManifests.regexScripts(character, settings), placement, true, depth, edited = message.edited, macros = macros), character, persona)
                 }
                 BookMessagePage(message, readable, character, persona, settings, text, onMessage, onChoice = { choice -> onDraft((draft + " " + choice).trim()) }, onFlip = { direction -> if (chooseOpening) stepOpening(-direction) else scope.launch { pager.animateScrollToPage((index + direction).coerceIn(0, messages.lastIndex)) } }, onReadingTap = toggleReading, immersive = immersive, generating = generating, story = story, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast, onGreeting = if (index == 0 && messages.size == 1) onGreeting else null, onBridgeSlash = { raw ->
                     runCardCommand(raw)
@@ -359,9 +369,11 @@ import kotlinx.coroutines.launch
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Mauve.copy(alpha = .18f), thickness = .7.dp)
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
             IconButton(onClick = onOptions) { Glyph("sliders", "会话选项", tint = Mauve.copy(alpha = .75f)) }
-            TextField(value = draft, onValueChange = onDraft, placeholder = { Text("写下这一页的回应…", fontFamily = RoomSerif, fontSize = 14.sp, color = readingInk.copy(alpha = .8f)) },
-                modifier = Modifier.weight(1f), maxLines = 5, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 16.sp, color = readingInk),
+            VariableInput(draft, onDraft, Modifier.weight(1f)) { inputValue, update ->
+                    TextField(value = inputValue, onValueChange = update, placeholder = { Text("写下这一页的回应…", fontFamily = RoomSerif, fontSize = 14.sp, color = readingInk.copy(alpha = .8f)) },
+                modifier = Modifier.fillMaxWidth(), maxLines = 5, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 16.sp, color = readingInk),
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve))
+                }
             IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = generating || (canSend && draft.isNotBlank())) {
                 Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = readingInk)
             }
@@ -446,28 +458,147 @@ import kotlinx.coroutines.launch
             BackHandler { sessionOpen = false }
         }
     }
-        if (commandDialog) AlertDialog(
-            onDismissRequest = { commandDialog = false },
-            title = { Text("卡片命令", fontFamily = RoomSerif) },
-            text = {
-                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                    Note(if (cardCommands.isEmpty()) "这张卡片还没有注册命令。" else "这些命令由当前卡片的脚本注册，只在本次会话内可用。")
-                    TextButton(onClick = { commandDialog = false; localWorkshop = true }) { Text("打开本地工坊") }
-                    cardCommands.forEach { command ->
-                        Surface(onClick = { commandDialog = false; runCardCommand(command.name) }, shape = RoundedCornerShape(16.dp), color = Color.Transparent, contentColor = Ink, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp)) {
-                                Text(command.label, fontFamily = RoomSerif, fontSize = 15.sp, color = Ink)
-                                if (command.help.isNotBlank()) Text(command.help, fontSize = 12.sp, lineHeight = 18.sp, color = Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            }
+        if (editingReminder && onWorkshopSave != null) {
+            val original = remember { character }
+            var reminder by rememberSaveable { mutableStateOf(original.authorDepthNote.str("prompt")) }
+            AlertDialog(onDismissRequest = { editingReminder = false }, title = { Text("给角色一句提醒") }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Note("保存后，使用「${original.name}」的对话从下次生成起都会带上这句提醒。清空并保存即可移除。")
+                    OutlinedTextField(reminder, { reminder = it }, label = { Text("希望角色记住什么？") }, minLines = 2)
+                    if (reminder.isBlank()) TextButton(onClick = { reminder = "每次回答都给我留出接话的空间，等我决定下一步。" }) { Text("试用示例：等我接话") }
+                }
+            }, confirmButton = { TextButton(enabled = reminder.trim() != original.authorDepthNote.str("prompt"), onClick = {
+                onWorkshopSave(original, WorkshopDraft.reminder(original, reminder))
+                editingReminder = false
+            }) { Text("保存提醒") } }, dismissButton = { TextButton(onClick = { editingReminder = false }) { Text("取消") } })
+        }
+        if (commandDialog) {
+            val original = remember { character }
+            val saved = original.authorDepthNote.strings("mio_reply_preferences")
+            var choices by rememberSaveable { mutableStateOf(ArrayList(saved)) }
+            val savedOptions = remember(original) { original.workshopOptions() }
+            var options by remember { mutableStateOf(savedOptions) }
+            var help by rememberSaveable { mutableStateOf(false) }
+            var slashHelp by rememberSaveable { mutableStateOf(false) }
+            var managing by rememberSaveable { mutableStateOf(false) }
+            var editing by remember { mutableStateOf<WorkshopOption?>(null) }
+            var searchCommand by rememberSaveable { mutableStateOf("") }
+            if (slashHelp) AlertDialog(onDismissRequest = { slashHelp = false }, title = { Text("斜杠命令怎么用") }, text = {
+                Column {
+                    OutlinedTextField(searchCommand, { searchCommand = it }, singleLine = true, label = { Text("搜索命令或用途") })
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (searchCommand.isBlank()) {
+                    Text("命令可以让角色卡执行一个动作。看到「这张角色卡的动作」时，直接点动作名就能运行。")
+                    Text("第一次可以试试打开工坊")
+                    Text("1. 返回星星工坊，展开「高级工具」，找到「斜杠命令」输入框。")
+                    Text("2. 输入 /dymod，用英文半角斜杠 / 开头。点「运行」。如果这张卡自带同名命令，会执行它的动作；否则会打开本地工坊。只想试一下，点「取消」即可退出本地工坊。")
+                    Text("带文字的命令怎么写")
+                    Text("在命令名后留一个空格，再写正文。例如 /setinput 晚安 会把「晚安」填进聊天草稿，你可以再编辑。/send 晚安 会直接发送「晚安」并请求回复。")
+                    Text("如果提示不支持，检查斜杠、拼写和空格，再看当前卡的动作列表。换卡后可用动作可能不同；如果提示插件已关闭，请按提示检查对应插件。")
+                    Text("语法中的方括号表示可省略。消息从 0 编号，latest 表示最新一条，0-2 表示前三条。用 | 把结果传给下一条命令。")
+                    }
+                    val cardExamples = cardCommands.flatMap { command ->
+                        (listOf(command.name) + command.aliases).map { name ->
+                            SlashExample("/$name", command.help.ifBlank { "当前卡片的动作；参数由卡片作者定义。" }, "/$name")
                         }
                     }
-                    OutlinedTextField(value = customCommand, onValueChange = { customCommand = it.take(200) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true, label = { Text("斜杠命令") }, placeholder = { Text("/dymod") }, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 15.sp, color = Ink))
-                    Note("也可以直接输入斜杠命令；未注册的命令会提示不支持。")
+                    val matches = (cardExamples + slashExamples).filter {
+                        val query = searchCommand.trim()
+                        it.syntax.contains(query, true) || it.purpose.contains(query, true) || it.example.contains(query, true)
+                    }
+                    if (matches.isEmpty()) Text("未找到命令，试试「草稿」「随机」或「变量」。")
+                    matches.forEach { item ->
+                        Text(item.syntax, style = MaterialTheme.typography.titleSmall)
+                        Text(item.purpose)
+                        Text(item.example)
+                        TextButton(onClick = {
+                            customCommand = item.example
+                            slashHelp = false
+                            help = false
+                            advancedTools = true
+                        }) { Text("填入示例") }
+                        HorizontalDivider()
+                    }
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = { val input = customCommand.trim(); commandDialog = false; customCommand = ""; if (input.isNotBlank()) runCardCommand(input) }, enabled = customCommand.isNotBlank()) { Text("运行") } },
-            dismissButton = { TextButton(onClick = { commandDialog = false }) { Text("关闭") } }
-        )
+            }, confirmButton = { TextButton(onClick = { slashHelp = false }) { Text("返回") } })
+            if (help && !slashHelp) AlertDialog(onDismissRequest = { help = false }, title = { Text("第一次设置") }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("角色总替你说话？试着设置一次：")
+                    Text("1. 点下方「去设置」，回到星星工坊。")
+                    Text("2. 找到「不抢话」，点一下打开开关。也可以再选其他功能。")
+                    Text("3. 点「保存偏好」，回到聊天发一句话。角色下次回复时就会收到这项要求。")
+                    Text("以后想关闭，再点星星，关掉开关并保存。想改名字、改要求或删除，点「管理功能」，选中那一项，改好后点「保存偏好」。")
+                    TextButton(onClick = { slashHelp = true }) { Text("斜杠命令怎么用") }
+                }
+            }, confirmButton = { TextButton(onClick = { help = false }) { Text("去设置") } })
+            editing?.let { option ->
+                var label by remember(option) { mutableStateOf(option.label) }
+                var instruction by remember(option) { mutableStateOf(option.instruction) }
+                AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑功能") }, text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Field("功能名称", label, { label = it })
+                        Field("希望角色怎么做", instruction, { instruction = it })
+                        TextButton(onClick = {
+                            options = options.filterNot { it.id == option.id }
+                            choices = ArrayList(choices - option.id)
+                            editing = null
+                        }) { Text("删除此功能") }
+                    }
+                }, confirmButton = { TextButton(enabled = label.isNotBlank() && instruction.isNotBlank(), onClick = {
+                    options = options.map { if (it.id == option.id) it.copy(label = label.trim(), instruction = instruction.trim()) else it }
+                    editing = null
+                }) { Text("完成编辑") } }, dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
+            }
+            if (!help && !slashHelp && editing == null) {
+                AlertDialog(
+                    onDismissRequest = { commandDialog = false },
+                    title = { Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("星星工坊", Modifier.weight(1f), fontFamily = RoomSerif)
+                        IconButton(onClick = { help = true }, modifier = Modifier.semantics { contentDescription = "使用说明" }) { Text("ⓘ") }
+                    } },
+                    text = {
+                        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                            if (onWorkshopSave != null) {
+                                Note("可多选。保存后，和「${original.name}」的所有对话从下次回复起都会带上这些偏好。")
+                                TextButton(onClick = { managing = !managing }) { Text(if (managing) "结束管理" else "管理功能") }
+                                options.forEach { option ->
+                                    if (managing) TextButton(onClick = { editing = option }) { Text("编辑「${option.label}」") }
+                                    else {
+                                        ToggleRow(option.label, option.id in choices) { on ->
+                                            choices = ArrayList(if (on) choices + option.id else choices - option.id)
+                                        }
+                                    }
+                                    Text(option.instruction, style = MaterialTheme.typography.bodySmall, color = Muted)
+                                }
+                            }
+                            if (onWorkshopSave != null) MenuRow("edit", "给角色一句提醒", character.authorDepthNote.str("prompt").ifBlank { "例如，让角色每次回答时都为你留出接话的空间。" }) {
+                                commandDialog = false
+                                editingReminder = true
+                            }
+                            if (cardCommands.isNotEmpty()) Text("这张角色卡的动作")
+                            cardCommands.forEach { command ->
+                                Surface(onClick = { commandDialog = false; runCardCommand(command.name) }, shape = RoundedCornerShape(16.dp), color = Color.Transparent, contentColor = Ink, modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp)) {
+                                        Text(command.label, fontFamily = RoomSerif, fontSize = 15.sp, color = Ink)
+                                
+                                        if (command.help.isNotBlank()) Text(command.help, fontSize = 12.sp, lineHeight = 18.sp, color = Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { advancedTools = !advancedTools }) { Text(if (advancedTools) "收起高级工具" else "高级工具") }
+                            if (advancedTools) {
+                            TextButton(onClick = { slashHelp = true }) { Text("斜杠命令怎么用") }
+                            if (onWorkshopSave != null) TextButton(onClick = { commandDialog = false; localWorkshop = true }) { Text("打开本地工坊") }
+                            OutlinedTextField(value = customCommand, onValueChange = { customCommand = it.take(200) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true, label = { Text("斜杠命令") }, placeholder = { Text("/dymod") }, textStyle = LocalTextStyle.current.copy(fontFamily = RoomSerif, fontSize = 15.sp, color = Ink))
+                            }
+                        }
+                    },
+                    confirmButton = { Column { if (onWorkshopSave != null) TextButton(enabled = saved.toSet() != choices.toSet() || options != savedOptions, onClick = { onWorkshopSave(original, WorkshopDraft.preferences(original, choices, options)); commandDialog = false }) { Text("保存偏好") }; if (advancedTools) TextButton(onClick = { val input = customCommand.trim(); commandDialog = false; customCommand = ""; if (input.isNotBlank()) runCardCommand(input) }, enabled = customCommand.isNotBlank()) { Text("运行") } } },
+                    dismissButton = { TextButton(onClick = { commandDialog = false }) { Text("关闭") } }
+            )
+            }
+        }
     }
     if (directory) ModalBottomSheet(onDismissRequest = { directory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
@@ -533,7 +664,26 @@ import kotlinx.coroutines.launch
             }
             }
             }
-            ReaderWebContent(readable.ifBlank { if (message.status == "error") "未收到回复，请长按本页重试。" else "正在写下故事…" }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { visible -> onMessage(message.copy(text = visible.ifBlank { readable })) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running", allowRemote = false, moduleScripts = emptyList(), bridgeJson = bridgeJson, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast, onBridgeSlash = onBridgeSlash, onGreeting = onGreeting)
+            if (!user && message.status == "complete" && (profile.showReplyTokens || profile.showReplyDuration)) {
+                var details by remember(message.id, message.variantIndex) { mutableStateOf(false) }
+                val stats = message.replyStats[message.variantIndex]
+                Box(Modifier.align(Alignment.End)) {
+                    IconButton(onClick = { details = true }, modifier = Modifier.size(36.dp)) {
+                        Text("ⓘ", color = Muted, fontSize = 14.sp, modifier = Modifier.semantics { contentDescription = "回复统计" })
+                    }
+                    DropdownMenu(expanded = details, onDismissRequest = { details = false }) {
+                        if (profile.showReplyTokens) Text("输出 Token · " + (stats?.tokens?.toString() ?: "未记录"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), fontSize = 12.sp)
+                        if (profile.showReplyDuration) Text("回复耗时 · " + (stats?.durationMs?.let { "%.1f 秒".format(it / 1000.0) } ?: "未记录"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), fontSize = 12.sp)
+                    }
+                }
+            }
+            val paintContext = androidx.compose.ui.platform.LocalContext.current
+            val illustrations = if (story != null && !user && message.status != "running" && PluginManifests.enabled(settings, "witch-paintbox"))
+                remember(story.id, message.id, message.text, paintRevision.longValue) {
+                    PaintAlbum.active(paintContext.paintFile(story.id, message))
+                } else emptyList()
+            val illustrated = remember(message.text, readable, illustrations) { PaintAlbum.illustrated(message.text, readable, illustrations) }
+            ReaderWebContent(illustrated.ifBlank { when (message.status) { "error" -> "未收到回复，请长按本页重试。"; "running" -> if (raw.isBlank()) "正在生成中…" else ""; else -> "" } }, profile, settings.readingFonts, Modifier.weight(1f).fillMaxWidth().testTag("book-body-${message.id}"), onLongPress = { visible -> onMessage(message.copy(text = visible.ifBlank { readable })) }, onFlip = onFlip, scopeId = message.id, onReadingTap = onReadingTap, live = message.status == "running", illustrations = illustrations, cardUi = PluginManifests.enabled(settings, "card-ui"), allowRemote = false, moduleScripts = emptyList(), bridgeJson = bridgeJson, onBridgeSend = onBridgeSend, onBridgeDraft = onBridgeDraft, onBridgeVariables = onBridgeVariables, onBridgeToast = onBridgeToast, onBridgeSlash = onBridgeSlash, onGreeting = onGreeting)
 
             if (!generating && message.status != "running" && message.variants.size > 1) VariantSwitch(message, accent, onVariant)
 
@@ -571,10 +721,10 @@ internal fun PresetOptionsDialog(story: Story, preset: Preset, onClose: () -> Un
             Text("${preset.name} · 会话选项", fontFamily = RoomSerif, fontSize = 18.sp, color = Ink)
             Text("当前开启约 ${"%,d".format(PromptEngine.presetTokens(preset, story))} tokens（估算）", fontSize = 12.sp, color = Muted)
             LazyColumn(Modifier.testTag("preset-options")) {
-            item { TextButton(onClick = onSettings) { Text("故事身份与预设"); Glyph("next", modifier = Modifier.size(16.dp)) } }
+            item { TextButton(onClick = onSettings) { Text(if (story.mode == "chat") "切换用户角色" else "切换预设"); Glyph("next", modifier = Modifier.size(16.dp)) } }
             val chatEntry = PromptEngine.chatModeEntry(preset)
-            if (chatEntry != null && story.mode == "chat") item { Note("「聊天模式」默认开启；开启时文风、字数、视角、行动选项与总结类条目暂时停用。取消勾选后按预设原本的小说格式回复，系统会记住你的选择。") }
-            val entries = preset.entries.filter { PromptEngine.isOption(it) && !(story.mode != "chat" && it.id == MEOWSSIAH_CHAT_ID) }
+            if (chatEntry != null && story.mode == "chat") item { Note("小猫之神 · 聊天模式已锁定") }
+            val entries = preset.entries.filter { PromptEngine.isOption(it) && it.id != MEOWSSIAH_CHAT_ID }
             if (entries.isEmpty()) item { Note("预设暂无选项，可在条目编辑中添加。") }
             entries.groupBy { it.group.ifBlank { "其他选项" } }.toList().sortedBy { (group, _) -> if (group == "聊天模式") 0 else 1 }.forEach { (group, rows) ->
                 item { Text(group, color = Mauve, modifier = Modifier.padding(vertical = 8.dp)) }

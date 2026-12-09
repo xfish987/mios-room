@@ -118,17 +118,33 @@ object TavernBridge {
         }.toString()
     }
     private fun document(story: Story, message: Message, character: Character, persona: Persona?, settings: Settings, variables: JsonObject, index: Int, includeScripts: Boolean): String {
+        val first = story.messages.firstOrNull()
+        val openings = (listOf(character.greeting) + character.alternateGreetings).mapIndexed { i, original ->
+            when {
+                first?.edited == true && i == (first.greetingIndex ?: 0) -> first.text
+                else -> first?.greetingEdits?.get(i) ?: original
+            }
+        }
         val messages = story.messages.mapIndexed { position, item ->
             buildJsonObject {
                 put("message_id", position)
                 put("role", item.role)
                 put("name", if (item.role == "user") persona?.name ?: "我" else character.name)
                 put("message", item.text.take(PREVIEW_LIMIT))
+                if (item.variants.isNotEmpty()) {
+                    put("swipes", JsonArray(item.variants.mapIndexed { i, text ->
+                        JsonPrimitive((if (i == item.variantIndex) item.text else text).take(PREVIEW_LIMIT))
+                    }))
+                    put("swipe_id", item.variantIndex)
+                } else if (position == 0 && story.mode != "chat" && item.role == "assistant") {
+                    put("swipe_id", item.greetingIndex ?: openings.indexOf(item.text).coerceAtLeast(0))
+                }
                 put("time", item.time)
                 put("data", buildJsonObject { put("stat_data", variables) })
             }
         }
         return buildJsonObject {
+            put("regexRules", JsonArray(PluginManifests.regexScripts(character, settings)))
             put("plugins", buildJsonObject { PluginManifests.builtIns.forEach { put(it.id, PluginManifests.enabled(settings, it.id, story)) } })
             put("model", settings.model)
             put("characterData", buildJsonObject {
@@ -146,7 +162,7 @@ object TavernBridge {
             put("chatMode", story.mode == "chat")
             put("variables", variables)
             put("messages", JsonArray(messages))
-            put("swipes", JsonArray((listOf(character.greeting) + character.alternateGreetings).map(::JsonPrimitive)))
+            put("swipes", JsonArray(openings.map(::JsonPrimitive)))
             put("recentToasts", JsonArray(ToastLedger.recent(story.id, ToastLedger.currentEntry).map(::JsonPrimitive)))
             if (includeScripts) put("tavernScripts", JsonArray(PluginManifests.cardScriptTrees(character, settings)))
         }.toString()

@@ -22,7 +22,7 @@ class BackupTest {
         val restored = BackupCodec.decode(old)
         assertNull(restored.settings); assertEquals("photo", restored.data.characters.single().avatarPng)
         assertEquals("旧记录", restored.data.stories.single().messages.single().text)
-        assertFalse(Settings().reasoningEnabled); assertFalse(AiChannel().reasoningEnabled)
+        assertTrue(Settings().reasoningEnabled); assertTrue(AiChannel().reasoningEnabled)
     }
     @Test fun invalidReferencesAndFontTraversalAreRejectedBeforeWrites() {
         assertTrue(runCatching { BackupCodec.decode(codec.encodeToString(AppData(stories = listOf(Story(characterId = "missing", title = "bad"))))) }.isFailure)

@@ -87,6 +87,30 @@ fun Context.bundledMeowssiahPreset(): Preset = assets.open("presets/meowssiah-2.
     TavernPresets.read(it.readText(), "小猫之神 · Meowssiah 2.1.7").copy(id = BUNDLED_MEOWSSIAH_ID)
 }
 
+internal fun AppData.withMoonCheese(context: Context): AppData {
+    val id = "mio-moon-cheese"
+    if (presets.any { it.id == id }) return this
+    val name = "MIO的月亮奶酪"
+    val preset = context.assets.open("presets/moon-cheese.json").bufferedReader().use {
+        TavernPresets.read(it.readText(), name).copy(id = id, name = name)
+    }
+    val legacy = presets.firstOrNull { it.id == BUNDLED_CHOCOCHIP_ID && it.name == name }
+        ?: return copy(presets = presets + preset)
+    fun remap(value: String) = if (value == legacy.id) id else value
+    fun remapOptions(options: Map<String, Map<String, Boolean>>) =
+        options[legacy.id]?.let { (options - legacy.id) + (id to it) } ?: options
+    return copy(
+        presets = presets.map { if (it === legacy) legacy.copy(id = id) else it },
+        presetBindings = presetBindings.mapValues { remap(it.value) }, lastPresetId = remap(lastPresetId),
+        rememberedOptions = remapOptions(rememberedOptions), bundledChocochipVersion = 0,
+        stories = stories.map { story -> story.copy(
+            presetId = remap(story.presetId), bookPresetId = remap(story.bookPresetId),
+            options = remapOptions(story.options),
+            messages = story.messages.map { it.copy(displayPresetId = remap(it.displayPresetId)) }
+        ) }
+    )
+}
+
 fun Context.bundledChocochipPreset(): Preset = assets.open("presets/chocochip-st-v1.5.json").bufferedReader().use {
     TavernPresets.read(it.readText(), "mio的生巧克力v1.0").copy(id = BUNDLED_CHOCOCHIP_ID, name = "mio的生巧克力v1.0")
 }
@@ -155,7 +179,7 @@ fun AppData.chatStoryPresetId(): String? = presets.firstOrNull { it.id == BUNDLE
  * opened from in [Story.bookPresetId]; a book session opened from a chat returns to that preset.
  */
 fun AppData.bookStoryPresetId(template: Story?): String {
-    val fallback = validDefaultPresetId() ?: presets.firstOrNull { it.id == BUNDLED_RONG_ID }?.id
+    val fallback = presets.firstOrNull { it.id == BUNDLED_RONG_ID }?.id
         ?: presets.firstOrNull()?.id ?: BUNDLED_RONG_ID
     val candidate = template?.let { story ->
         if (story.mode != "chat") story.presetId else story.bookPresetId.ifBlank {
@@ -166,13 +190,15 @@ fun AppData.bookStoryPresetId(template: Story?): String {
 }
 
 /** Additive preset update: retain edited entries, chat history and unrelated imported presets. */
+internal const val CURRENT_BUNDLED_PRESET_VERSION = 30
+
 fun AppData.withCurrentBundledPreset(bundled: Preset, meowssiah: Preset? = null): AppData {
-    if (bundledPresetVersion >= 30) return this
+    if (bundledPresetVersion >= CURRENT_BUNDLED_PRESET_VERSION) return this
     if (bundledPresetVersion == 29) {
         val fixed = bundled.entries.firstOrNull { it.id == WRITING_BIAS_ID } ?: return this
         val refreshed = bundled.entries.filter { it.id in setOf(DEEP_THINKING_ID, SHORT_THINKING_ID) }.associateBy { it.id }
         return copy(
-            bundledPresetVersion = 30,
+            bundledPresetVersion = CURRENT_BUNDLED_PRESET_VERSION,
             presets = presets.map { preset ->
                 if (preset.id != BUNDLED_RONG_ID) preset else {
                     val anchor = preset.entries.indexOfFirst { it.id in RETIRED_WRITING_BIAS_IDS || it.id == WRITING_BIAS_ID }

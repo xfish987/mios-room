@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 
 class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()) {
+    private class UsageOptionRejected : Exception()
     @Volatile private var current: Call? = null
     @Volatile private var queryCall: Call? = null
     private val stopGeneration = java.util.concurrent.atomic.AtomicLong()
@@ -32,35 +33,45 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         require(key.isNotBlank()) { "请先在设置中保存 API Key" }
         return Request.Builder().url(url).header("Authorization", "Bearer $key").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
     }
-    internal fun chatRequest(settings: Settings, key: String, messages: List<ChatTurn>): Request {
+    internal fun chatRequest(settings: Settings, key: String, messages: List<ChatTurn>, includeUsage: Boolean = false): Request {
         val base = settings.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
         val prefix = java.net.URI(base).host == "api.deepseek.com" && messages.lastOrNull()?.role == "assistant"
         val payload = buildJsonObject {
-            put("model", settings.model); put("stream", true); put("temperature", settings.temperature); put("top_p", settings.topP); put("max_tokens", settings.maxTokens)
-            if (java.net.URI(base).host == "api.deepseek.com") put("thinking", buildJsonObject { put("type", if (settings.reasoningEnabled) "enabled" else "disabled") })
-            put("messages", JsonArray(messages.mapIndexed { index, turn -> buildJsonObject { put("role", turn.role); put("content", turn.content); if (prefix && index == messages.lastIndex) put("prefix", true) } }))
+            put("model", settings.model); put("stream", true); putGenerationSettings(settings)
+            if (includeUsage) put("stream_options", buildJsonObject { put("include_usage", true) })
+            val turns = if (settings.deepSeek.jsonOutput && settings.generationControls().name == "DeepSeek")
+                listOf(ChatTurn("system", "请以有效 JSON 对象输出回复。")) + messages else messages
+            put("messages", JsonArray(turns.mapIndexed { index, turn -> buildJsonObject { put("role", turn.role); put("content", turn.content); if (prefix && index == turns.lastIndex) put("prefix", true) } }))
         }
         val endpoint = if (prefix) "https://api.deepseek.com/beta/chat/completions" else "$base/chat/completions"
         return request(endpoint, key, payload)
     }
-    suspend fun chat(settings: Settings, key: String, messages: List<ChatTurn>, storyGeneration: Boolean = false, isStopped: () -> Boolean = { false }, onText: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun chat(settings: Settings, key: String, messages: List<ChatTurn>, storyGeneration: Boolean = false, isStopped: () -> Boolean = { false }, onStats: ((ReplyStats) -> Unit)? = null, onText: suspend (String) -> Unit) = withContext(Dispatchers.IO) {
         val generation = stopGeneration.get()
         fun checkActive() = check(!isStopped() && generation == stopGeneration.get()) { "已停止生成" }
         val protect = storyGeneration && PluginManifests.enabled(settings, "twintail") &&
             (settings.model.substringAfterLast('/').startsWith("gemini-", ignoreCase = true) ||
                 java.net.URI(settings.baseUrl).host.equals("generativelanguage.googleapis.com", ignoreCase = true))
+        val startedAt = System.nanoTime()
+        var combinedTokens: Int? = 0
         var continued = false
         var previous = ""
         var turns = messages
         var attempt = 0
+        var requestUsage = onStats != null && settings.activeReadingProfile().showReplyTokens
         while (true) {
-            val call = http.newCall(chatRequest(settings, key, turns))
+            var reportedTokens: Int? = null
+            val call = http.newCall(chatRequest(settings, key, turns, requestUsage))
             current = call
             try {
                 checkActive()
                 var limited = false
                 var received = ""
                 call.execute().use { response ->
+                    if (requestUsage && response.code in listOf(400, 422) &&
+                        Regex("stream_options|include_usage", RegexOption.IGNORE_CASE).containsMatchIn(response.peekBody(4096).string())) {
+                        throw UsageOptionRejected()
+                    }
                     if (!response.isSuccessful) throw failure(response.code, "AI 请求失败")
                     if (response.header("Content-Type").orEmpty().contains("text/html")) throw webPageInsteadOfApi()
                     val source = response.body?.source() ?: error("API 返回空响应")
@@ -101,7 +112,7 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                             val raw = line.removePrefix("data:").trim()
                             if (raw == "[DONE]") {
                                 flushPrefix()
-                                limited = protect && unfinishedBlock(text)
+                                limited = limited || protect && unfinishedBlock(text)
                                 ended = true
                                 break
                             }
@@ -112,6 +123,7 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                                 if (storyGeneration && stream.retryable && text.length == prefix.length && attempt == 0) throw RetryStream(stream)
                                 throw IllegalStateException(if (text.isNotBlank()) "${stream.reason}，已保留接收内容。" else "${stream.reason}，请重试或更换模型。")
                             }
+                            (root["usage"] as? JsonObject)?.get("completion_tokens")?.jsonPrimitive?.intOrNull?.let { reportedTokens = it }
                             val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
                             choice["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull?.let { token ->
                                 appendContent(token)
@@ -122,7 +134,6 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                                 limited = finish == "length" || (finish == "stop" && unfinishedBlock(text))
                                 check(limited || finish == "stop") { finishNotice(finish) }
                                 ended = true
-                                break
                             }
                         }
                         flushPrefix()
@@ -130,6 +141,7 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                     } else {
                         val root = codec.parseToJsonElement(source.readUtf8()).jsonObject
                         sseError(root)?.let { stream -> throw IllegalStateException("${stream.reason}，请重试或更换模型。") }
+                        (root["usage"] as? JsonObject)?.get("completion_tokens")?.jsonPrimitive?.intOrNull?.let { reportedTokens = it }
                         val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
                         val content = choice?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
                         if (content != null) {
@@ -147,6 +159,7 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                     check(!continued || text.length > prefix.length) { "续写没有返回正文，已保留前段。" }
                     check(received.substring(prefix.length).isNotBlank()) { "模型没有返回正文，请检查模型或重试。" }
                 }
+                combinedTokens = combinedTokens?.let { prior -> reportedTokens?.let { prior + it } }
                 if (limited) {
                     check(!continued) { "续写仍未完整结束，已保留收到的正文。" }
                     check(!call.isCanceled()) { "已停止生成" }
@@ -158,7 +171,10 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
                     continue
                 }
                 checkActive()
+                onStats?.invoke(ReplyStats(combinedTokens, (System.nanoTime() - startedAt) / 1_000_000L))
                 return@withContext
+            } catch (_: UsageOptionRejected) {
+                requestUsage = false
             } catch (retry: RetryStream) {
                 attempt++
                 kotlinx.coroutines.delay(retry.error.retryAfterMs.coerceIn(300L, 5_000L))
@@ -209,9 +225,12 @@ class AiClient(private val http: OkHttpClient = OkHttpClient.Builder().connectTi
         val base = settings.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
         val prompt = MEMORY_SUMMARY_PROMPT
         val payload = buildJsonObject {
-            put("model", settings.model); put("stream", false); put("temperature", 0); put("max_tokens", 2200)
+            put("model", settings.model); put("stream", false)
+            val controls = settings.generationControls()
+            put(if (controls.completionTokens) "max_completion_tokens" else "max_tokens", 2200)
+            if (controls.sampling && (controls.temperatureAllowed || controls.name == "DeepSeek")) put("temperature", 0)
             put("response_format", buildJsonObject { put("type", "json_object") })
-            if (java.net.URI(base).host == "api.deepseek.com") put("thinking", buildJsonObject { put("type", "disabled") })
+            if (controls.name == "DeepSeek") put("thinking", buildJsonObject { put("type", "disabled") })
             put("messages", JsonArray(listOf(buildJsonObject { put("role", "system"); put("content", prompt) }, buildJsonObject { put("role", "user"); put("content", raw) })))
         }
         val call = http.newBuilder().callTimeout(90, TimeUnit.SECONDS).build().newCall(request("$base/chat/completions", key, payload)); current = call

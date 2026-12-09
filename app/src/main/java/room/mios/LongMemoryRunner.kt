@@ -46,7 +46,7 @@ class LongMemoryRunner(
                 update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "running") it.copy(error = "未配置总结模型或密钥，原文已保留") else it }) }
                 break
             }
-            val summaryConfig = config.copy(baseUrl = route.baseUrl, model = route.model)
+            val summaryConfig = config.forSummary(route).forInternalText()
             update { current -> current.copy(memorySegments = current.memorySegments.map { if (it.id == segment.id && it.status != "stale") it.copy(status = "running", attempts = it.attempts + 1, error = "") else it }) }
             try {
                 val result = jobsApi.summarize(summaryConfig, key, segment.rawText)

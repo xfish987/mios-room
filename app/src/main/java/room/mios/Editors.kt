@@ -29,11 +29,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * Numeric input that keeps its own draft text, so it can be cleared and retyped; only valid digits are committed.
  * (A plain Field that parses inside onValueChange silently rejects the empty state and the number can never be changed.)
  */
-@Composable fun NumberField(label: String, value: Int, onChange: (Int) -> Unit, hint: String? = null, range: IntRange = 0..100_000) {
+@Composable fun NumberField(label: String, value: Int, onChange: (Int) -> Unit, hint: String? = null, range: IntRange = 0..100_000, enabled: Boolean = true) {
     var text by remember { mutableStateOf(value.toString()) }
     LaunchedEffect(value) { if (text.toIntOrNull() != value) text = value.toString() }
     OutlinedTextField(
-        value = text,
+        value = text, enabled = enabled,
         onValueChange = { raw ->
             if (raw.any { !it.isDigit() } || raw.length > 6) return@OutlinedTextField
             text = raw
@@ -43,13 +43,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), supportingText = hint?.let { { Text(it) } },
     )
 }
-@Composable fun EditorShell(title: String, dirty: Boolean, onClose: () -> Unit, onSave: () -> Unit, canSave: Boolean = true, tabs: @Composable ColumnScope.() -> Unit = {}, scroll: androidx.compose.foundation.ScrollState = rememberScrollState(), body: @Composable ColumnScope.() -> Unit) {
+@Composable fun EditorShell(title: String, dirty: Boolean, onClose: () -> Unit, onSave: () -> Unit, canSave: Boolean = true, tabs: @Composable ColumnScope.() -> Unit = {}, scroll: androidx.compose.foundation.ScrollState = rememberScrollState(), headerAction: @Composable () -> Unit = {}, saveLabel: String = "保存", body: @Composable ColumnScope.() -> Unit) {
     var discard by remember { mutableStateOf(false) }
     fun close() { if (dirty) discard = true else onClose() }
     Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         RoomBackdrop {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = { close() }) { Glyph("back", "返回") }; Text(title, modifier = Modifier.weight(1f), fontSize = 21.sp, fontFamily = RoomSerif); TextButton(enabled = canSave, onClick = onSave) { Text("保存") } }
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = { close() }) { Glyph("back", "返回") }; Text(title, modifier = Modifier.weight(1f), fontSize = 21.sp, fontFamily = RoomSerif); headerAction(); TextButton(enabled = canSave, onClick = onSave) { Text(saveLabel) } }
                 tabs()
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = body)
             }
@@ -76,8 +76,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
     var value by remember { mutableStateOf(original) }
     EditorShell("提示词条目", value != original, onClose, { onSave(value) }, value.name.isNotBlank()) {
         Field("条目名称", value.name, { value = value.copy(name = it) })
+        if (!PromptEngine.isOption(value)) ToggleRow("启用条目", value.enabled) { value = value.copy(enabled = it) }
         if (value.marker) Note("发送时自动填入「${value.id}」内容。可在列表中调整顺序。") else {
-            Field("提示词", value.content, { value = value.copy(content = it) }, 6)
+            VariableField("提示词", value.content, { value = value.copy(content = it) }, 6)
+            Note("只移动其中一句时，可写 [@1]这句话[/@]。1 表示最新消息之前，0 表示最新消息之后。")
             Text("消息角色", fontSize = 14.sp, color = Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("system", "user", "assistant").forEach { role -> FilterChip(selected = value.role == role, onClick = { value = value.copy(role = role) }, label = { Text(role) }) } }
             Row(verticalAlignment = Alignment.CenterVertically) { Text("按深度插入", modifier = Modifier.weight(1f)); Switch(checked = value.depth >= 0, onCheckedChange = { value = value.copy(depth = if (it) 4 else -1) }) }
@@ -96,22 +98,61 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable fun SettingsEditor(section: String, original: Settings, vm: MioViewModel, onBack: () -> Unit) {
     if (section == "reading") { ReadingAppearanceScreen(original, vm, onBack); return }
-    var value by remember(section) { mutableStateOf(original) }
+    var value by remember(section, original.activeChannelId) { mutableStateOf(original) }
     var discard by remember { mutableStateOf(false) }
-    var baseline by remember(section) { mutableStateOf(original) }
+    var baseline by remember(section, original.activeChannelId) { mutableStateOf(original) }
     val running by vm.runningStory.collectAsStateWithLifecycle()
     val dirty = value != baseline
     fun close() { if (dirty) discard = true else onBack() }
     LaunchedEffect(original) { if (original == value) { baseline = original } }
     BackHandler { close() }
     val title = when (section) { "ai" -> "AI 连接"; "parameters" -> "生成参数"; else -> "阅读外观" }
-    Page(title, "所有设置保存在本机", { close() }) {
+    Page(title, if (section == "parameters") "当前渠道 · " + (value.channels.firstOrNull { it.id == value.activeChannelId }?.name ?: value.generationControls().name) else "所有设置保存在本机", { close() }) {
         when (section) {
             "parameters" -> {
-                item { Text("温度  ${"%.2f".format(value.temperature)}"); Slider(value = value.temperature.toFloat(), onValueChange = { value = value.copy(temperature = it.toDouble()) }, valueRange = 0f..2f); Note("越高越富于变化；模型不支持的参数可能被拒绝。") }
-                item { Text("Top P  ${"%.2f".format(value.topP)}"); Slider(value = value.topP.toFloat(), onValueChange = { value = value.copy(topP = it.toDouble()) }, valueRange = .05f..1f) }
-                item { Field("最大回复 Tokens", value.maxTokens.toString(), { it.toIntOrNull()?.let { n -> value = value.copy(maxTokens = n) } }) }
-                item { Field("输入上下文预算（字符）", value.contextChars.toString(), { it.toIntOrNull()?.let { n -> value = value.copy(contextChars = n) } }, hint = "第一版按字符裁剪早期聊天，不等同于模型 Token 上限。") }
+                val controls = value.generationControls()
+                item { Text(listOf(controls.name, value.model).filter { it.isNotBlank() }.joinToString(" · ")); Note(controls.explanation) }
+                if (controls.name == "DeepSeek") {
+                    item { ToggleRow("思考模式", value.reasoningEnabled) { value = value.copy(reasoningEnabled = it) } }
+                    if (value.reasoningEnabled) item {
+                        Text("思考强度")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("low" to "低", "high" to "高", "max" to "最高").forEach { (id, title) ->
+                                FilterChip(selected = value.deepSeek.effort == id, onClick = { value = value.copy(deepSeek = value.deepSeek.copy(effort = id)) }, label = { Text(title) })
+                            }
+                        }
+                    }
+                }
+                if (controls.sampling) {
+                    item {
+                        val temperature = value.temperature.coerceAtMost(controls.temperatureMax.toDouble())
+                        val label = if (controls.name == "DeepSeek") "温度（temperature）" else "温度"
+                        Text("$label  ${"%.2f".format(temperature)}")
+                        Slider(value = temperature.toFloat(), onValueChange = { value = value.copy(temperature = it.toDouble()) },
+                            valueRange = 0f..controls.temperatureMax, enabled = controls.temperatureAllowed && (!controls.singleSampler || value.topP >= 1.0))
+                        if (!controls.temperatureAllowed) Note("思考模式下温度不生效。关闭思考后可调节，范围为 0 到 2。")
+                    }
+                    item {
+                        val effectiveP = if (controls.topPAllowed) value.topP.coerceAtLeast(controls.minP) else 1.0
+                        Text("Top P  ${"%.3f".format(effectiveP)}")
+                        Slider(value = effectiveP.toFloat(), enabled = controls.topPAllowed,
+                            onValueChange = { value = value.copy(topP = it.toDouble()) }, valueRange = controls.minP.toFloat()..1f)
+                        if (!controls.topPAllowed) Note("当前模型和模式自动决定 Top P，已保存的设置会在支持时恢复。")
+                    }
+                    if (controls.topK) item {
+                        NumberField("Top K", value.topKByChannel[value.activeChannelId] ?: 0,
+                            { value = value.copy(topKByChannel = value.topKByChannel + (value.activeChannelId to it)) },
+                            hint = "0 表示交给模型决定。仅在兼容接口支持 top_k 时填写，按渠道保存。")
+                    }
+                }
+                item { NumberField("最大回复 Tokens", value.maxTokens, { value = value.copy(maxTokens = it) },
+                    hint = if (controls.name == "DeepSeek") "1 到 393216 Tokens。开启思考时，这个额度包含思考和最终回复。" else null,
+                    range = 0..999999) }
+                item { Field("输入上下文预算（字符）", value.contextChars.toString(), { it.toIntOrNull()?.let { n -> value = value.copy(contextChars = n) } }, hint = "每次回复时优先参考最近的对话。调大字符数，可以保留更多早期聊天内容。") }
+                if (controls.name == "DeepSeek") {
+                    item { Field("停止词", value.deepSeek.stopText, { value = value.copy(deepSeek = value.deepSeek.copy(stopText = it)) }, lines = 3, hint = "每行一个，最多 16 个。遇到任一停止词就结束回复。") }
+                    item { ToggleRow("输出 JSON 对象", value.deepSeek.jsonOutput) { value = value.copy(deepSeek = value.deepSeek.copy(jsonOutput = it)) } }
+                }
             }
             else -> {
                 item { Text("字号  ${value.fontSize.toInt()}"); Slider(value = value.fontSize, onValueChange = { value = value.copy(fontSize = it) }, valueRange = 14f..28f, steps = 13) }
@@ -119,25 +160,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 item { Surface(shape = RoundedCornerShape(24.dp)) { Text("窗外的雨停了。\n\n“慢慢来，”Mio 说，“故事才刚刚开始。”", modifier = Modifier.padding(24.dp), fontFamily = RoomSerif, fontSize = value.fontSize.sp, lineHeight = (value.fontSize * value.lineHeight).sp) } }
             }
         }
-        item { Button(onClick = { vm.saveSettings(value, null, null) }, modifier = Modifier.fillMaxWidth()) { Text("保存设置") } }
+        item { Button(onClick = { val submitted = value; if (section == "parameters") vm.saveGeneration(submitted) { baseline = submitted } else vm.saveSettings(submitted, null, null) { baseline = submitted } }, modifier = Modifier.fillMaxWidth()) { Text("保存设置") } }
     }
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("有未保存的设置") }, text = { Text("返回将放弃本次修改。") }, confirmButton = { TextButton(onClick = onBack) { Text("放弃修改") } }, dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } })
 }
-
-@Composable fun StorySettings(story: Story, data: AppData, vm: MioViewModel, onBack: () -> Unit, onDelete: () -> Unit) {
-    var confirmDelete by remember { mutableStateOf(false) }
-    val busy by vm.memoryBusy.collectAsStateWithLifecycle()
-    val running by vm.runningStory.collectAsStateWithLifecycle()
-    Page("故事设置", story.title, onBack) {
-        item { Text("用户角色", fontSize = 14.sp, color = Muted) }
-        items(data.personas) { p -> Row(Modifier.fillMaxWidth().clickable { vm.updateStory(story.id) { it.copy(personaId = p.id) } }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.personaId == p.id, onClick = { vm.updateStory(story.id) { it.copy(personaId = p.id) } }); Text(p.name) } }
-        item { Text("提示词预设", fontSize = 14.sp, color = Muted) }
-        val presetChoices = data.presets
-        item { Note("聊天与阅读均可选择任意预设，仅影响当前会话。小猫之神的聊天格式在聊天中开启、阅读中关闭，其他预设保留自己的选项。") }
-        items(presetChoices) { p -> Row(Modifier.fillMaxWidth().clickable { vm.selectPreset(story.id, p.id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = story.presetId == p.id, onClick = { vm.selectPreset(story.id, p.id) }); Text(p.name, modifier = Modifier.weight(1f)) } }
-        item { Row(verticalAlignment = Alignment.CenterVertically) { Text("置顶故事", modifier = Modifier.weight(1f)); Switch(checked = story.pinned, onCheckedChange = { value -> vm.updateStory(story.id) { it.copy(pinned = value) } }) } }
-        item { Spacer(Modifier.height(16.dp)); TextButton(onClick = { confirmDelete = true }, enabled = running != story.id && !busy) { Text("删除这段故事", color = MaterialTheme.colorScheme.error) } }
-    }
-    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("删除这段故事？") }, text = { Text("聊天记录将删除。收藏和记忆保存在角色存档中，同一角色选用该存档后仍可回忆。") }, confirmButton = { TextButton(onClick = onDelete) { Text("删除") } }, dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
-}
-

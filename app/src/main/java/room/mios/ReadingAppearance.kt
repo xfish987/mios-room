@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class ReadingProfile(
     val id: String = "default", val name: String = "雾光",
-    val fontSize: Float = 18f, val lineHeight: Float = 1.85f,
+    val fontSize: Float = 16f, val lineHeight: Float = 1.5f,
     val backgroundId: String = "mist", val showPortrait: Boolean = true,
     val portraitScale: Float = .9f, val portraitAlpha: Float = .38f,
     val portraitBySpeaker: Boolean = true, val portraitX: Float = 1f, val portraitY: Float = 1f,
@@ -14,6 +14,7 @@ import kotlinx.serialization.Serializable
     val dialogueColor: String = "#765579", val dialogueWeight: Int = 400,
     val italicColor: String = "#856A8E", val italicWeight: Int = 400,
     val boldColor: String = "#50335F", val boldWeight: Int = 700, val backgroundColor: String = "#F6EFF9",
+    val showReplyTokens: Boolean = false, val showReplyDuration: Boolean = false,
     val showCharacterPortrait: Boolean = showPortrait
 )
 
@@ -30,7 +31,10 @@ internal fun ReadingProfile.withStardustColors() = copy(
 )
 
 fun Settings.availableReadingProfiles(): List<ReadingProfile> = readingProfiles.ifEmpty {
-    listOf(ReadingProfile(fontSize = fontSize, lineHeight = lineHeight))
+    // Older installations stored only these two sliders, including their original defaults.
+    val profile = if (fontSize == 18f && lineHeight == 1.85f) ReadingProfile()
+        else ReadingProfile(fontSize = fontSize, lineHeight = lineHeight, paragraphSpacing = 14f)
+    listOf(profile)
 }.map { profile ->
     if (profile.id == "midnight" && profile.backgroundId == "solid" && profile.backgroundColor == "#191820" && profile.textColor == "#E9E4E8" && profile.dialogueColor == "#D9C3E5" && profile.italicColor == "#B6CCC2" && profile.boldColor == "#F3DFEF") profile.withStardustColors() else profile
 }

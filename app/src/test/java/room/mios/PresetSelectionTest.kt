@@ -12,7 +12,7 @@ class PresetSelectionTest {
 
     @Test fun switchBackAndOpenAnotherCardAfterReload() {
         val reply = Message(role = "assistant", text = "latest revision")
-        val first = story(custom.id).copy(messages = listOf(reply))
+        val first = story(custom.id, "book").copy(messages = listOf(reply))
         val settings = data.copy(lastPresetId = BUNDLED_RONG_ID, rememberedOptions = mapOf(
             custom.id to mapOf("choice" to true), BUNDLED_RONG_ID to mapOf("other" to false)
         ))
@@ -22,38 +22,42 @@ class PresetSelectionTest {
         assertEquals(reply.text, back.messages.single().text)
         assertEquals(custom.id, away.messages.single().displayPresetId)
         assertEquals(away.messages, back.messages)
-        val another = restored.applyRememberedPreset(story(BUNDLED_RONG_ID).copy(characterId = "another"))
+        val another = restored.applyRememberedPreset(story(BUNDLED_RONG_ID, "book").copy(characterId = "another"))
         assertEquals(custom.id, another.presetId)
         assertEquals(true, another.options[custom.id]?.get("choice"))
         assertEquals(false, another.options[BUNDLED_RONG_ID]?.get("other"))
     }
 
-    @Test fun validDefaultAppliesToBothModes() {
-        val configured = data.copy(defaultPresetId = custom.id)
-        assertEquals(custom.id, configured.newStoryPresetId("chat"))
+    @Test fun validDefaultAppliesOnlyToReading() {
+        val configured = data.copy(lastPresetId = custom.id)
+        assertEquals(BUNDLED_MEOWSSIAH_ID, configured.newStoryPresetId("chat"))
         assertEquals(custom.id, configured.newStoryPresetId("book"))
     }
 
     @Test fun blankOrDeletedDefaultUsesModeFallback() {
         listOf("", "deleted").forEach { id ->
-            val configured = data.copy(defaultPresetId = id)
+            val configured = data.copy(lastPresetId = id)
             assertEquals(BUNDLED_MEOWSSIAH_ID, configured.newStoryPresetId("chat"))
             assertEquals(BUNDLED_RONG_ID, configured.newStoryPresetId("book"))
         }
     }
 
     @Test fun readingTemplateWinsOverDefaultAndInvalidTemplateFallsBack() {
-        val configured = data.copy(defaultPresetId = custom.id)
+        val configured = data.copy(lastPresetId = custom.id)
         assertEquals(BUNDLED_RONG_ID, configured.bookStoryPresetId(story(BUNDLED_RONG_ID, "book")))
-        assertEquals(custom.id, configured.bookStoryPresetId(story("deleted", "book")))
+        assertEquals(BUNDLED_RONG_ID, configured.bookStoryPresetId(story("deleted", "book")))
         assertEquals(BUNDLED_RONG_ID, configured.bookStoryPresetId(story(BUNDLED_MEOWSSIAH_ID).copy(bookPresetId = BUNDLED_RONG_ID)))
-        assertEquals(custom.id, data.copy(defaultPresetId = BUNDLED_RONG_ID).bookStoryPresetId(story(custom.id)))
+        assertEquals(custom.id, data.copy(lastPresetId = BUNDLED_RONG_ID).bookStoryPresetId(story(custom.id)))
     }
 
-    @Test fun validChatChoicesAndTheirOptionsSurviveReopening() {
+    @Test fun reopeningChatLocksPresetAndFormatEvenWithConflictingPreferences() {
         listOf(custom.id, BUNDLED_RONG_ID).forEach { id ->
             val original = story(id).copy(options = mapOf(id to mapOf("option" to false)))
-            assertEquals(original, data.syncedStoryMode(original))
+            val settings = data.copy(lastPresetId = id, rememberedOptions = mapOf(BUNDLED_MEOWSSIAH_ID to mapOf(MEOWSSIAH_CHAT_ID to false)))
+            val restored = settings.applyRememberedPreset(original.copy(messages = listOf(Message(role = "assistant", text = "旧消息"))))
+            assertEquals(BUNDLED_MEOWSSIAH_ID, restored.presetId)
+            assertEquals(true, restored.options[BUNDLED_MEOWSSIAH_ID]?.get(MEOWSSIAH_CHAT_ID))
+            assertEquals(id, restored.messages.single().displayPresetId)
         }
     }
 
@@ -86,8 +90,8 @@ class PresetSelectionTest {
     }
 
     @Test fun defaultPresetSerializesAndOldBackupsHaveAnEmptyDefault() {
-        assertEquals("", Json.decodeFromString<AppData>("{}").defaultPresetId)
-        val configured = data.copy(defaultPresetId = custom.id)
+        assertEquals("", Json.decodeFromString<AppData>("{}").lastPresetId)
+        val configured = data.copy(lastPresetId = custom.id)
         assertEquals(configured, Json.decodeFromString<AppData>(Json.encodeToString(configured)))
     }
 }

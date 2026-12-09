@@ -46,12 +46,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 FilterChip(selected = value.provider == "grok", onClick = { if (value.provider != "grok") value = value.copy(provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6")) }, label = { Text("Grok") })
                 FilterChip(selected = value.provider == "custom", onClick = { value = value.copy(provider = "custom") }, label = { Text("自定义") })
             }
+            if (value.provider == "custom") {
+                var familiesOpen by remember { mutableStateOf(false) }
+                val families = mapOf("auto" to "自动识别", "gemini" to "Gemini", "deepseek" to "DeepSeek", "openai" to "OpenAI", "claude" to "Claude", "custom" to "通用兼容")
+                Box {
+                    OutlinedButton(onClick = { familiesOpen = true }) { Text("生成参数 · " + (families[value.parameterFamily] ?: "自动识别")) }
+                    DropdownMenu(expanded = familiesOpen, onDismissRequest = { familiesOpen = false }) {
+                        families.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = {
+                            value = value.copy(parameterFamily = id); familiesOpen = false
+                        }) }
+                    }
+                }
+                Note("模型使用别名时，可手动选择参数类型。接口地址需支持 OpenAI 聊天格式。")
+            }
             Field("渠道名称", value.name, { value = value.copy(name = it) })
             Field("API 地址", value.baseUrl, { value = value.copy(baseUrl = it, models = emptyList()) }, hint = "兼容 OpenAI 的 API 根地址，可包含 /v1")
-            if (value.provider == "deepseek" || runCatching { java.net.URI(value.baseUrl).host == "api.deepseek.com" }.getOrDefault(false)) {
-                ToggleRow("推理能力", value.reasoningEnabled) { value = value.copy(reasoningEnabled = it) }
-                Note("默认关闭。开启后会消耗额外推理 Token，并可能增加等待时间。")
-            }
             Field("API Key（留空保留此渠道密钥）", key, { key = it }, secret = true)
             Button(onClick = { vm.fetchModels(value, key) { rows -> value = value.copy(models = rows); choose = true } }, enabled = !busy && value.baseUrl.startsWith("https://"), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在拉取…" else "拉取模型") }
             ExposedDropdownMenuBox(expanded = choose, onExpandedChange = { if (value.models.isNotEmpty()) choose = it }) {

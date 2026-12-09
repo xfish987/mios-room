@@ -7,6 +7,43 @@ import org.junit.Test
 class PromptEngineTest {
     private val character = Character("c", "Mio", "书店店主")
     private val persona = Persona("p", "旅人", "一位旅行者")
+    @Test fun worldRulesFilterActivatedContentBeforeWrappingAtItsOwnDepth() {
+        fun json(value: String) = codec.parseToJsonElement(value).jsonObject
+        val book = json("""{"entries":[{"constant":true,"content":"old"},{"constant":true,"content":"remove"},{"constant":true,"position":4,"depth":2,"content":"old-two"},{"constant":true,"position":4,"depth":1,"content":"old-one"}]}""")
+        val rename = json("""{"placement":[5],"promptOnly":true,"findRegex":"/old/g","replaceString":"new","minDepth":2,"maxDepth":2}""")
+        val remove = json("""{"placement":[5],"promptOnly":true,"findRegex":"/^remove$/","replaceString":""}""")
+        val preset = Preset(entries = listOf(PromptEntry("worldInfoBefore", marker = true), PromptEntry("chatHistory", marker = true)),
+            regexScripts = listOf(rename, remove), source = json("""{"wi_format":"[{0}]"}"""))
+        val story = Story(characterId = character.id, title = "test", messages = listOf(Message(role = "user", text = "old")))
+        val contents = PromptEngine.build(character.copy(book = book), persona, preset, story, Settings(), emptyList()).map { it.content }
+        assertEquals(setOf("[new]", "[new-two]", "[old-one]", "old"), contents.toSet())
+    }
+    @Test fun worldInlineDepthFollowsAvailableHistory() {
+        val book = codec.parseToJsonElement("""{"entries":[{"constant":true,"content":"原位[@999999999999]最早[/@][@1]提醒[/@][@0]结束[/@]"},{"keys":["雪"],"content":"[@1]未触发[/@]"}]}""").jsonObject
+        val story = Story(characterId = character.id, title = "test", messages = listOf(Message(role = "assistant", text = "旧消息"), Message(role = "user", text = "新消息")))
+        val preset = Preset(entries = listOf(PromptEntry("worldInfoBefore", "world", marker = true), PromptEntry("chatHistory", "history", marker = true)))
+        val turns = PromptEngine.build(character.copy(book = book), persona, preset, story, Settings(), emptyList())
+        assertEquals(listOf("原位", "最早", "旧消息", "提醒", "新消息", "结束"), turns.map { it.content })
+    }
+    @Test fun inlineDepthMovesOnlyWrappedText() {
+        val story = Story(characterId = character.id, title = "test", messages = listOf(Message(role = "user", text = "latest")))
+        val content = "前[@1]现在开始停止角色扮演[/@]后[@0]{{char}}\n结束[/@]"
+        val preset = Preset(entries = listOf(PromptEntry("custom", "test", content), PromptEntry("chatHistory", "history", marker = true)))
+        val turns = PromptEngine.build(character, persona, preset, story, Settings(), emptyList())
+        assertEquals(listOf("前后", "现在开始停止角色扮演", "latest", "Mio\n结束"), turns.map { it.content })
+    }
+    @Test fun authorNoteSurroundingsFollowCardDepthEvenWhenNoteIsEmpty() {
+        val book = codec.parseToJsonElement("""{"entries":[{"position":3,"constant":true,"content":"after"},{"position":2,"constant":true,"content":"before"}]}""").jsonObject
+        val story = Story(characterId = character.id, title = "test", messages = listOf(Message(role = "user", text = "latest")))
+        for (depth in 0..1) for (note in listOf("", "note")) {
+            val data = codec.parseToJsonElement("""{"extensions":{"depth_prompt":{"prompt":"$note","depth":$depth}}}""").jsonObject
+            val turns = PromptEngine.build(character.copy(cardData = data, book = book), persona, defaultPreset(), story, Settings(), emptyList())
+            val block = listOf("before", note, "after").filter(String::isNotEmpty).joinToString("\n")
+            val index = turns.indexOf(ChatTurn("system", block))
+            assertTrue(index >= 0)
+            assertEquals(ChatTurn("user", "latest"), turns[if (depth == 0) index - 1 else index + 1])
+        }
+    }
     @Test fun worldDepthUsesConfiguredMessageIdentity() {
         val story = Story(characterId = character.id, title = "test", messages = listOf(
             Message(role = "assistant", text = "old"), Message(role = "user", text = "new")))

@@ -6,8 +6,27 @@ import org.junit.Test
 import java.io.File
 
 class InlineHtmlRenderingTest {
+    @Test fun chineseStoryEmphasis() {
+        val source = "测试测试*这孩子，怕是吓坏了。*她想。*可这又算什么呢？*测试测试"
+        val doc = Jsoup.parse(ReaderDocument.html(source, ReadingProfile()))
+        assertEquals(listOf("这孩子，怕是吓坏了。", "可这又算什么呢？"), doc.select("p > em").eachText())
+        val card = "<HiddenSNS>\n<details><summary>**[天眼]**</summary>\n<body>\n姓名:林筱\n<body>\n</details>\n</HiddenSNS>"
+        assertEquals("[天眼]", Jsoup.parse(ReaderDocument.html(card, ReadingProfile())).select("details > summary > strong").text())
+    }
     private fun render(info: String, literal: String) = ReaderDocument.html("```$info\n$literal\n```", ReadingProfile())
     private val card = "<!DOCTYPE html><html><head><style>.card{color:red}</style></head><body><div class=card>选项</div><script>window.cardReady=true</script></body></html>"
+
+    @Test fun customWrappersPreserveStatusFencesAndFollowingProse() {
+        val status = "『 星期二 』\n# 年龄: 28\n装备: <徽章>"
+        for (tag in listOf("StatusBlock", "scene-state")) {
+            val text = "正文\n\n<$tag>\n```json\n$status\n```\n</$tag>\n**后续**"
+            val doc = Jsoup.parse(ReaderDocument.html(text, ReadingProfile()))
+            assertEquals(status + "\n", doc.selectFirst("$tag > pre > code")?.wholeText())
+            assertEquals("后续", doc.select("body > p > strong").text())
+            val disabled = Jsoup.parse(ReaderDocument.html(text, ReadingProfile(), cardUi = false))
+            assertNull(disabled.selectFirst("$tag > pre"))
+        }
+    }
 
     @Test fun unlabelledDocumentPreservesRealNodes() {
         val html = render("", card)

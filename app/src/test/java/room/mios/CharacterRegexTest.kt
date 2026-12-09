@@ -11,6 +11,46 @@ class CharacterRegexTest {
     private fun display(text: String, rules: List<JsonObject>, depth: Int = 0) =
         TavernRegex.apply(text, rules, 2, true, depth)
 
+    @Test fun onlyMioPresetsWaitForBodyBoundary() {
+        for (id in listOf(BUNDLED_CHOCOCHIP_ID, "mio-moon-cheese")) {
+            assertEquals("", mioReplyBody("草稿\n### Main Res", id))
+            assertEquals("正文", mioReplyBody("草稿\n### Main Response\n正文", id))
+        }
+        assertEquals("普通正文", mioReplyBody("普通正文", "custom"))
+    }
+
+    @Test fun editedNewsAndPromptMacrosRespectCardRulesInHttpRequest() {
+        val rules = listOf(
+            rule("""{"findRegex":"/旧名/g","replaceString":"新名","placement":[1,2],"markdownOnly":true,"promptOnly":true}"""),
+            rule("""{"findRegex":"/<状态>[\\s\\S]*?<\/状态>/g","replaceString":"","placement":[1,2],"promptOnly":true}""")
+        )
+        val raw = "旧名说你好。<状态>仅供自己查看</状态>"
+        val shown = TavernRegex.apply(raw, rules, 2, true, edited = true)
+        assertEquals("新名说你好。<状态>仅供自己查看</状态>", shown)
+        val card = Character(name = "角色", greeting = raw, regexScripts = rules)
+        val story = Story(characterId = card.id, title = "t", messages = listOf(
+            Message(role = "assistant", text = raw, edited = true), Message(role = "user", text = raw, edited = true)))
+        val preset = PromptEngine.importPreset("""{"prompts":[{"identifier":"main","content":"{{first_mes}} {{lastusermessage}}","role":"system"},{"identifier":"chatHistory","marker":true}]}""")
+        val turns = PromptEngine.build(card, Persona(name = "我"), preset, story, Settings(), emptyList())
+        val stream = okio.Buffer()
+        AiClient().chatRequest(Settings(), "test", turns).body!!.writeTo(stream)
+        val body = stream.readUtf8()
+        assertTrue(body.contains("新名说你好"))
+        assertFalse(body.contains("仅供自己查看"))
+        assertFalse(body.contains("旧名"))
+    }
+
+    @Test fun negativeMaxDepthAllowsImportedRuleAcrossHistory() {
+        val script = rule("""{"findRegex":"/A/g","replaceString":"B","placement":[2],"maxDepth":-1}""")
+        assertEquals("B", display("A", listOf(script), depth = 15))
+    }
+
+    @Test fun stickyMatchesAndNamedCapturesWorkOutsideDisplay() {
+        val script = rule("""{"findRegex":"/(?<letter>a)/dgy","replaceString":"[$<letter>]","placement":[1],"promptOnly":true}""")
+        assertEquals("[a][a] ba", TavernRegex.apply("aa ba", listOf(script), 1, false))
+        assertEquals("aa ba", TavernRegex.apply("aa ba", listOf(script), 1, true))
+    }
+
     @Test fun characterRegexRunsAfterPresetRegex() {
         val preset = listOf(rule("""{"findRegex":"/A/g","replaceString":"B","placement":[2],"markdownOnly":true}"""))
         val card = listOf(rule("""{"findRegex":"/B/g","replaceString":"C","placement":[2],"markdownOnly":true}"""))
@@ -70,6 +110,13 @@ class CharacterRegexTest {
         val backup = codec.decodeFromString<AppData>(codec.encodeToString(AppData(characters = listOf(card))))
         assertTrue(backup.characters.single().chatCharacter)
         assertFalse(codec.decodeFromString<AppData>("""{"characters":[{"id":"old","name":"Old"}]}""").characters.single().chatCharacter)
+    }
+
+    @Test fun bandOpeningGetsScenePanelOnlyWhenPluginIsEnabled() {
+        val opening = "<content>\n正文\n<Time>[2020|4|6|一|07:30|东京都·北区·赤羽·廉租公寓走廊]</Time>\n</content>"
+        val panel = Jsoup.parse(ReaderDocument.html(opening, ReadingProfile())).select("time.room-scene-time > span")
+        assertEquals(listOf("2020年4月6日（周一） 07:30", "东京都·北区·赤羽·廉租公寓走廊"), panel.eachText())
+        assertTrue(Jsoup.parse(ReaderDocument.html(opening, ReadingProfile(), cardUi = false)).select(".room-scene-time").isEmpty())
     }
 
     @Test fun bundledMioStatusTagRendersCollapsiblePanel() {

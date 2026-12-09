@@ -25,18 +25,23 @@ object CharacterCards {
             regexScripts = ((d["extensions"] as? JsonObject)?.get("regex_scripts") as? JsonArray)?.map { val r = it.jsonObject; if (r.str("id").isBlank()) r.changed("id" to JsonPrimitive(newId())) else r } ?: emptyList(),
             tavernHelperScripts = (((d["extensions"] as? JsonObject)?.get("tavern_helper") as? JsonObject)?.get("scripts") as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList(),
             outputFormat = (d["extensions"] as? JsonObject)?.str("output_format").orEmpty(),
-            cardData = d, avatarPng = if (png) Base64.getEncoder().encodeToString(stripCardChunks(bytes)) else "",
+            cardData = d, avatarPng = if (png) Base64.getEncoder().encodeToString(stripCardChunks(bytes)) else (d["extensions"] as? JsonObject)?.str("mio_cover_base64").orEmpty(),
+            openingBubbles = ((d["extensions"] as? JsonObject)?.get("mio_opening_bubbles") as? JsonArray)?.let { codec.decodeFromJsonElement<List<ChatTurn>>(it) }?.filter { it.role in listOf("assistant", "user") },
             chatBackground = (d["extensions"] as? JsonObject)?.str("mio_chat_background").orEmpty(),
             chatCharacter = (d["extensions"] as? JsonObject)?.bool("mio_chat_character") ?: false)
     }
     fun cardData(c: Character): JsonObject {
-        val extensions = (c.cardData["extensions"] as? JsonObject ?: JsonObject(emptyMap())).changed("regex_scripts" to JsonArray(c.regexScripts), "output_format" to JsonPrimitive(c.outputFormat), "mio_chat_background" to JsonPrimitive(c.chatBackground), "mio_chat_character" to JsonPrimitive(c.chatCharacter))
+        val extensions = (c.cardData["extensions"] as? JsonObject ?: JsonObject(emptyMap())).changed("mio_opening_bubbles" to codec.encodeToJsonElement(c.openingBubbles), "regex_scripts" to JsonArray(c.regexScripts), "output_format" to JsonPrimitive(c.outputFormat), "mio_chat_background" to JsonPrimitive(c.chatBackground), "mio_chat_character" to JsonPrimitive(c.chatCharacter))
         val helper = ((c.cardData["extensions"] as? JsonObject)?.get("tavern_helper") as? JsonObject ?: JsonObject(emptyMap())).changed("scripts" to JsonArray(c.tavernHelperScripts))
         val data = c.cardData.changed("name" to JsonPrimitive(c.name), "description" to JsonPrimitive(c.description), "personality" to JsonPrimitive(c.personality), "scenario" to JsonPrimitive(c.scenario), "first_mes" to JsonPrimitive(c.greeting), "mes_example" to JsonPrimitive(c.examples), "system_prompt" to JsonPrimitive(c.systemPrompt), "post_history_instructions" to JsonPrimitive(c.postHistoryInstructions), "creator_notes" to JsonPrimitive(c.creatorNotes), "creator" to JsonPrimitive(c.creator), "character_version" to JsonPrimitive(c.characterVersion), "tags" to JsonArray(c.tags.map(::JsonPrimitive)), "alternate_greetings" to JsonArray(c.alternateGreetings.map(::JsonPrimitive)), "character_book" to c.book, "extensions" to extensions.changed("tavern_helper" to helper))
         return data
     }
-    fun json(c: Character): String {
-        val data = cardData(c)
+    fun json(c: Character, includeCover: Boolean = true): String {
+        val original = cardData(c)
+        val extensions = original.getValue("extensions").jsonObject.toMutableMap()
+        extensions.remove("mio_cover_base64")
+        if (includeCover && c.avatarPng.isNotEmpty()) extensions["mio_cover_base64"] = JsonPrimitive(c.avatarPng)
+        val data = original.changed("extensions" to JsonObject(extensions))
         return buildJsonObject { put("spec", "chara_card_v3"); put("spec_version", "3.0"); put("data", data) }.toString()
     }
     private val signature = byteArrayOf(-119,80,78,71,13,10,26,10)
@@ -70,14 +75,14 @@ object CharacterCards {
     fun stripCardChunks(bytes: ByteArray): ByteArray = ByteArrayOutputStream().apply { write(signature); chunks(bytes).filterNot { isCard(it.first, it.second) }.forEach { write(chunk(it.first, it.second)) } }.toByteArray()
     fun png(c: Character, fallback: ByteArray): ByteArray {
         val base = if (c.avatarPng.isBlank()) fallback else Base64.getDecoder().decode(c.avatarPng)
-        val root = codec.parseToJsonElement(json(c)).jsonObject
+        val root = codec.parseToJsonElement(json(c, includeCover = false)).jsonObject
         val v2 = root.changed("spec" to JsonPrimitive("chara_card_v2"), "spec_version" to JsonPrimitive("2.0"))
         return ByteArrayOutputStream().apply {
             write(signature)
             chunks(base).filterNot { isCard(it.first, it.second) }.forEach { (type, data) ->
                 if (type == "IEND") {
                     write(chunk("tEXt", ("chara\u0000" + Base64.getEncoder().encodeToString(v2.toString().toByteArray(Charsets.UTF_8))).toByteArray(Charsets.ISO_8859_1)))
-                    write(chunk("tEXt", ("ccv3\u0000" + Base64.getEncoder().encodeToString(json(c).toByteArray(Charsets.UTF_8))).toByteArray(Charsets.ISO_8859_1)))
+                    write(chunk("tEXt", ("ccv3\u0000" + Base64.getEncoder().encodeToString(root.toString().toByteArray(Charsets.UTF_8))).toByteArray(Charsets.ISO_8859_1)))
                 }
                 write(chunk(type, data))
             }
