@@ -51,6 +51,16 @@ class GenerationControlsTest {
         assertTrue(runCatching { options.copy(stopText = "字".repeat(171)).validate() }.isFailure)
     }
 
+    @Test fun deepSeekChannelUsesSavedEffortForAnAliasedModelOnAProxy() {
+        val channel = AiChannel(id = "proxy", provider = "deepseek", baseUrl = base.baseUrl, model = "story-model")
+        val initial = base.withChannel(channel)
+        val edited = initial.copy(deepSeek = initial.deepSeek.copy(effort = "max"))
+        val saved = initial.withSavedGeneration(edited)
+        assertEquals("DeepSeek", saved.generationControls().name)
+        assertEquals("max", body(saved)["reasoning_effort"]!!.jsonPrimitive.content)
+        assertFalse("reasoning_effort" in body(saved.copy(reasoningEnabled = false)))
+    }
+
     @Test fun reasoningUsesCorrectLengthAndSamplingFields() {
         val o3 = body(base.copy(model = "o3"))
         assertEquals(4096, o3["max_completion_tokens"]!!.jsonPrimitive.int)

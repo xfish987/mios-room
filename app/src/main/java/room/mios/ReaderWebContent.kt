@@ -180,6 +180,10 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
             var gesture = 0L
             var hitKnown = false
             val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+            setOnClickListener { readingTap() }
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(this,
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                "显示或隐藏阅读工具") { view, _ -> view.performClick() }
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -195,7 +199,7 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                             if (thisGesture == gesture) {
                                 interactive = hit != "false"
                                 hitKnown = true
-                                if (pendingTap && !interactive) readingTap()
+                                if (pendingTap && !interactive) view.performClick()
                                 pendingTap = false
                             }
                         }
@@ -213,7 +217,7 @@ internal fun android.content.Context.openReaderFont(@androidx.annotation.FontRes
                             return@setOnTouchListener true
                         }
                         if (!dragged && !longPressed && event.eventTime - event.downTime < android.view.ViewConfiguration.getLongPressTimeout() && startX in (view.width * .2f)..(view.width * .8f)) {
-                            if (!hitKnown) pendingTap = true else if (!interactive) readingTap()
+                            if (!hitKnown) pendingTap = true else if (!interactive) view.performClick()
                         }
                     }
                     MotionEvent.ACTION_CANCEL -> { gesture++; pendingTap = false; view.parent?.requestDisallowInterceptTouchEvent(false) }

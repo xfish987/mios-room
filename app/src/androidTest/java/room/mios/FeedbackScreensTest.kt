@@ -39,7 +39,7 @@ class FeedbackScreensTest {
     @Test fun geminiParameters() = familyScreenshot("gemini-2.5-pro", "https://proxy.invalid/v1", "07-gemini")
     @Test fun deepseekParameters() {
         parameters(Settings(model = "deepseek-flash"))
-        ui.onNodeWithText("最高").performScrollTo().performClick()
+        ui.onNodeWithText("最高").performScrollTo().assertIsEnabled().performClick().assertIsSelected()
         ui.onNodeWithText("思考模式").performScrollTo()
         ui.onNodeWithText("温度（temperature）", substring = true).assertIsDisplayed()
         snapshot("08-deepseek")
@@ -48,7 +48,9 @@ class FeedbackScreensTest {
         ui.onNodeWithText("Top P  ", substring = true).assertIsDisplayed()
         snapshot("13-deepseek-temperature")
 
-        ui.onNodeWithText("输出 JSON 对象").performScrollTo()
+        ui.onNodeWithText("最高").assertIsNotEnabled()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("输出 JSON 对象"))
+        ui.onNodeWithText("输出 JSON 对象").assertIsDisplayed()
         snapshot("12-deepseek-output")
     }
     @Test fun deepseekProBothSamplers() {

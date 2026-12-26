@@ -171,8 +171,19 @@ internal fun Context.paintFile(storyId: String?, message: Message?): File {
                             DrawingTask(base, number, if (number > 0) "第 $number 行 · ${lines[number]?.take(24)}" else scene.take(32),
                                 url, credential, Paintbox.payload(service, savedModel, scene, negative))
                         }
-                        vm.drawings.add(batch)
-                        page = "队列"; status = ""
+                        busy = true
+                        scope.launch {
+                            try {
+                                if (vm.paintKey(credential).isBlank()) {
+                                    setup = true; status = "本机未配置绘图密钥，请先填写并保存"
+                                } else {
+                                    vm.drawings.add(batch)
+                                    page = "队列"; status = ""
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { status = "无法读取绘图配置，请重新设置"; setup = true }
+                            finally { busy = false }
+                        }
                     }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("生成 ${selected.size.coerceAtLeast(1)} 张插图") } }
                     item { TextButton({ setup = true; status = "" }) { Text("绘图服务设置") } }
                 }

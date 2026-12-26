@@ -114,11 +114,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 item { Text(listOf(controls.name, value.model).filter { it.isNotBlank() }.joinToString(" · ")); Note(controls.explanation) }
                 if (controls.name == "DeepSeek") {
                     item { ToggleRow("思考模式", value.reasoningEnabled) { value = value.copy(reasoningEnabled = it) } }
-                    if (value.reasoningEnabled) item {
+                    item {
                         Text("思考强度")
+                        if (!value.reasoningEnabled) Note("开启思考模式后生效。")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("low" to "低", "high" to "高", "max" to "最高").forEach { (id, title) ->
-                                FilterChip(selected = value.deepSeek.effort == id, onClick = { value = value.copy(deepSeek = value.deepSeek.copy(effort = id)) }, label = { Text(title) })
+                                FilterChip(selected = value.deepSeek.effort == id, enabled = value.reasoningEnabled, onClick = { value = value.copy(deepSeek = value.deepSeek.copy(effort = id)) }, label = { Text(title) })
                             }
                         }
                     }

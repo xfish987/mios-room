@@ -13,7 +13,12 @@ internal data class GenerationControls(
 internal fun Settings.generationControls(): GenerationControls {
     val host = runCatching { URI(baseUrl).host.orEmpty().lowercase() }.getOrDefault("")
     val id = model.substringAfterLast('/').lowercase()
-    val family = channels.firstOrNull { it.id == activeChannelId && it.baseUrl == baseUrl && it.provider == "custom" }?.parameterFamily ?: "auto"
+    val channel = channels.firstOrNull { it.id == activeChannelId && it.baseUrl == baseUrl }
+    val family = when (channel?.provider) {
+        "deepseek" -> "deepseek"
+        "custom" -> channel.parameterFamily
+        else -> "auto"
+    }
     fun matches(name: String, detected: Boolean) = if (family == "auto") detected else name == family
     return when {
         matches("deepseek", host == "api.deepseek.com" || id.startsWith("deepseek")) -> {

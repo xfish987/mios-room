@@ -40,7 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onOpenStory: (String) -> Unit, onPersonas: () -> Unit = {}) {
+@Composable fun ChatScreen(story: Story, data: AppData, settings: Settings, vm: MioViewModel, onBack: () -> Unit, onOpenStory: (String) -> Unit, onPersonas: () -> Unit = {}, onConfigure: () -> Unit = {}) {
     val summary = data.characters.find { it.id == story.characterId } ?: return
     val character = key(summary.id, summary.directoryRevision) {
         produceState<Character?>(if (summary.directoryOnly) null else summary) { value = vm.fullCharacter(summary) }.value
@@ -76,6 +76,14 @@ import kotlinx.coroutines.launch
         }
     }
 
+    val keys by vm.keyStatus.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize()) {
+        if (!keys.first || settings.model.isBlank()) {
+            TextButton(onClick = { flushDraft(); onConfigure() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(if (!keys.first) "发送前需要 API Key · 去配置 AI →" else "尚未选择模型 · 去配置 AI →")
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
     if (story.mode == "chat") {
         ChatRoom(
             story = story, character = character, persona = persona, settings = settings,
@@ -118,6 +126,8 @@ import kotlinx.coroutines.launch
         onWorkshopSave = { original, patch -> vm.saveWorkshop(story.id, original, patch) },
         onVariant = { message, delta -> vm.switchVariant(story.id, message.id, delta) },
     )
+    }
+        }
     }
 
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -375,7 +385,7 @@ import kotlinx.coroutines.launch
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Mauve))
                 }
             IconButton(onClick = { if (!generating) keyboard?.hide(); onSend() }, enabled = generating || (canSend && draft.isNotBlank())) {
-                Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = readingInk)
+                Glyph(if (generating) "stop" else "send", if (generating) "停止生成" else "发送", tint = readingInk)
             }
         }
     }
@@ -475,7 +485,7 @@ import kotlinx.coroutines.launch
         if (commandDialog) {
             val original = remember { character }
             val saved = original.authorDepthNote.strings("mio_reply_preferences")
-            var choices by rememberSaveable { mutableStateOf(ArrayList(saved)) }
+            var choices by rememberSaveable { mutableStateOf<List<String>>(ArrayList(saved)) }
             val savedOptions = remember(original) { original.workshopOptions() }
             var options by remember { mutableStateOf(savedOptions) }
             var help by rememberSaveable { mutableStateOf(false) }

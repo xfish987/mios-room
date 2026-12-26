@@ -23,15 +23,16 @@ class RosterScreensTest {
         ui.waitUntil(30000) { vm.data.value.characters.isNotEmpty() }
         val names = listOf("林夏", "闻舟", "沈青", "小满", "云岚", "阿澈", "清和", "白露")
         val descriptions = listOf("刚从海边寄回一张明信片。", "在旧书店，等雨停。", "喜欢夜跑和黑胶唱片。", "今天也想试一道新菜。")
-        val sources = vm.data.value.characters
-        val cards = names.mapIndexed { i, name -> sources[i % sources.size].copy(id = newId(), name = name, chatCharacter = true,
+        val cards = names.mapIndexed { i, name -> Character(name = name, chatCharacter = true,
             description = descriptions[i % descriptions.size], tags = if (i % 3 == 0) listOf("收藏") else emptyList()) }
         vm.updateData { it.copy(characters = it.characters + cards) }
         try {
+            ui.waitUntil(30000) { vm.data.value.characters.any { it.id == cards.last().id } }
             ui.onNodeWithContentDescription("联系人").performClick()
             capture("01-cards")
             ui.onNode(hasText("聊天模式 · ", substring = true) and hasClickAction()).performClick()
             ui.onNodeWithContentDescription("角色操作").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText("新建聊天角色卡").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("新建聊天角色卡").assertExists()
             capture("02-directory")
             ui.onNodeWithContentDescription("全屏浏览角色").performClick()
@@ -49,7 +50,8 @@ class RosterScreensTest {
             ui.onNode(hasSetTextAction()).performTextReplacement("无匹配的角色")
             capture("08-empty")
             ui.onNode(hasSetTextAction()).performTextReplacement("林夏")
-            ui.onNodeWithText("林夏").performTouchInput { longClick() }
+            ui.onNode(hasText("林夏") and !hasSetTextAction()).performTouchInput { longClick() }
+            ui.waitUntil(5000) { ui.onAllNodesWithText("编辑角色").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("编辑角色").assertExists()
             capture("09-manage")
         } finally {

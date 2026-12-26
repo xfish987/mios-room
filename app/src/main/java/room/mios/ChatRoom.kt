@@ -183,7 +183,7 @@ internal fun ChatRoom(
                 }
                 val canSend = generating || draft.isNotBlank()
                 IconButton(onClick = { showEmoji = false; if (!generating) keyboard?.hide(); onSend() }, enabled = canSend) {
-                    Glyph(if (generating) "stop" else "feather", if (generating) "停止生成" else "发送", tint = if (canSend) icon else Color.Transparent)
+                    Glyph(if (generating) "stop" else "send", if (generating) "停止生成" else "发送", tint = if (canSend) icon else Color.Transparent)
                 }
             }
             if (showEmoji) ChatEmojiPicker(recentEmoji) { symbol -> onDraft(draft + symbol) }

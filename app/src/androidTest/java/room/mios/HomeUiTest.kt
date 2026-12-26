@@ -49,10 +49,10 @@ class HomeUiTest {
                     onImport = {}, onEdit = {}, onChat = {}, onOpenChat = {}, onAvatarLibrary = {}, onChooseCover = {}, onReorder = {}, onUpdate = {})
             }
         }
-        ui.onNodeWithContentDescription("CHARACTOR").assertIsDisplayed()
+        ui.onNodeWithText("联系人").assertIsDisplayed()
         ui.onNodeWithTag("character-grid").performTouchInput { swipeUp() }
         ui.onNodeWithContentDescription("角色工具").assertIsDisplayed()
-        ui.onNodeWithContentDescription("CHARACTOR").assertDoesNotExist()
+        ui.onNodeWithText("联系人").assertDoesNotExist()
         ui.onNodeWithText("寻找房间里的伙伴").assertDoesNotExist()
     }
 

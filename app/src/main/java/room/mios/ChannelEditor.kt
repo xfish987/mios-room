@@ -30,7 +30,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         }
         item { OutlinedButton(onClick = { editing = AiChannel(id = newId(), name = "DeepSeek") }, modifier = Modifier.fillMaxWidth()) { Text("从 DeepSeek 模板新建") } }
         item { OutlinedButton(onClick = { editing = AiChannel(id = newId(), name = "Grok", provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6")) }, modifier = Modifier.fillMaxWidth()) { Text("从 Grok 模板新建") } }
-        item { OutlinedButton(onClick = vm::testConnection, enabled = keys.first && running == null && settings.model.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (running == "test") "测试中…" else "测试当前渠道") }; Note("测试会发送简短文本，可能产生 API 费用。") }
+        item {
+            if (!keys.first || settings.model.isBlank()) {
+                Button(onClick = { editing = settings.channels.firstOrNull { it.id == settings.activeChannelId } }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(if (!keys.first) "配置当前渠道 · 填写 API Key" else "配置当前渠道 · 选择模型")
+                }
+            } else {
+                OutlinedButton(onClick = vm::testConnection, enabled = running == null, modifier = Modifier.fillMaxWidth()) { Text(if (running == "test") "测试中…" else "测试当前渠道") }
+                Note("测试会发送简短文本，可能产生 API 费用。")
+            }
+        }
     }
     editing?.let { original ->
         var value by remember(original.id) { mutableStateOf(original) }
@@ -39,12 +48,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         var manual by remember(original.id) { mutableStateOf(false) }
         val busy by vm.modelsBusy.collectAsStateWithLifecycle()
         val status by vm.notice.collectAsStateWithLifecycle()
-        EditorShell("AI 渠道", value != original || key.isNotBlank(), { editing = null }, { vm.saveChannel(value, key) { editing = null } }, value.name.isNotBlank() && value.baseUrl.startsWith("https://") && running == null) {
+        val saved by produceState(false, original.id) { this.value = vm.hasChannelKey(original.id) }
+        val hasKey = key.isNotBlank() || (saved && value.baseUrl == original.baseUrl)
+        val issue = channelIssue(value, hasKey)
+        fun changeEndpoint(next: AiChannel) {
+            if (value.baseUrl != next.baseUrl) key = ""
+            value = next; choose = false; manual = false
+        }
+        EditorShell("AI 渠道", value != original || key.isNotBlank(), { editing = null }, { vm.saveChannel(value, key) { editing = null } }, issue == null && running == null && !busy) {
             if (status.isNotBlank()) Note(status)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = value.provider == "deepseek", onClick = { if (value.provider != "deepseek") value = value.copy(provider = "deepseek", baseUrl = "https://api.deepseek.com", models = emptyList(), model = "") }, label = { Text("DeepSeek") })
-                FilterChip(selected = value.provider == "grok", onClick = { if (value.provider != "grok") value = value.copy(provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6")) }, label = { Text("Grok") })
-                FilterChip(selected = value.provider == "custom", onClick = { value = value.copy(provider = "custom") }, label = { Text("自定义") })
+                FilterChip(selected = value.provider == "deepseek", enabled = !busy, onClick = { if (value.provider != "deepseek") changeEndpoint(value.copy(provider = "deepseek", baseUrl = "https://api.deepseek.com", models = emptyList(), model = "")) }, label = { Text("DeepSeek") })
+                FilterChip(selected = value.provider == "grok", enabled = !busy, onClick = { if (value.provider != "grok") changeEndpoint(value.copy(provider = "grok", baseUrl = "https://api.x.ai/v1", model = "grok-4.6", models = listOf("grok-4.6"))) }, label = { Text("Grok") })
+                FilterChip(selected = value.provider == "custom", enabled = !busy, onClick = { value = value.copy(provider = "custom") }, label = { Text("自定义") })
             }
             if (value.provider == "custom") {
                 var familiesOpen by remember { mutableStateOf(false) }
@@ -60,9 +76,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
                 Note("模型使用别名时，可手动选择参数类型。接口地址需支持 OpenAI 聊天格式。")
             }
             Field("渠道名称", value.name, { value = value.copy(name = it) })
-            Field("API 地址", value.baseUrl, { value = value.copy(baseUrl = it, models = emptyList()) }, hint = "兼容 OpenAI 的 API 根地址，可包含 /v1")
-            Field("API Key（留空保留此渠道密钥）", key, { key = it }, secret = true)
-            Button(onClick = { vm.fetchModels(value, key) { rows -> value = value.copy(models = rows); choose = true } }, enabled = !busy && value.baseUrl.startsWith("https://"), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在拉取…" else "拉取模型") }
+            Field("API 地址", value.baseUrl, { if (!busy) changeEndpoint(value.copy(baseUrl = it, model = "", models = emptyList())) }, hint = "兼容 OpenAI 的 API 根地址，可包含 /v1")
+            Field(if (saved && value.baseUrl == original.baseUrl) "API Key（已保存，留空保留）" else "API Key", key, { if (!busy) key = it }, secret = true)
+            issue?.let { Note(it) }
+            Button(onClick = { vm.fetchModels(value, key) { rows -> value = value.copy(models = rows); choose = true } }, enabled = !busy && channelIssue(value.copy(model = "_"), hasKey) == null, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "正在拉取…" else "拉取模型") }
             ExposedDropdownMenuBox(expanded = choose, onExpandedChange = { if (value.models.isNotEmpty()) choose = it }) {
                 OutlinedTextField(value = value.model, onValueChange = {}, readOnly = true, label = { Text("选择模型") }, placeholder = { Text(if (value.models.isEmpty()) "先拉取模型" else "请从列表选择") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = choose) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable))
                 ExposedDropdownMenu(expanded = choose, onDismissRequest = { choose = false }, modifier = Modifier.heightIn(max = 320.dp)) {
@@ -75,4 +92,3 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
         }
     }
 }
-

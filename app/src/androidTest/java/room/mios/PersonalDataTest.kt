@@ -10,7 +10,7 @@ import java.util.Base64
 
 class PersonalDataTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
-    @Test fun backupRestorePreservesRealImagesFontDraftWorldBookAndEncryptedKeys() = runBlocking {
+    @Test fun backupRestorePreservesImagesFontDraftWorldBookAndLocalCredentials() = runBlocking {
         val store = LocalStore(context)
         store.initialize()
         val original = store.data.first(); val oldSettings = store.settings.first()
@@ -40,7 +40,9 @@ class PersonalDataTest {
             PortableBackup.restore(context, mapOf(origin to emptyMap()))
             val decoded = archive.inputStream().use { BackupArchive.read(it, context.cacheDir) }
             store.update { AppData() }; store.saveSettings(Settings())
-            store.setSecret("qa-backup", "")
+            assertTrue(PortableBackup.open(requireNotNull(decoded.privateFile).readBytes(), "test-password").secrets.isEmpty())
+            store.setSecret("qa-backup", "replacement")
+            store.setSecret("paintbox_qa", testKey)
             fontFile.delete()
             try { store.restoreBackup(decoded, "test-password") } finally { decoded.close(); archive.delete() }
             val restored = store.data.first(); val restoredConfig = store.settings.first()
@@ -58,7 +60,8 @@ class PersonalDataTest {
             assertNotEquals(fontName, restoredFont.fileName)
             assertTrue(File(context.filesDir, "reading-fonts/${restoredFont.fileName}").exists())
             assertNotNull(android.graphics.Typeface.createFromFile(File(context.filesDir, "reading-fonts/${restoredFont.fileName}")))
-            assertEquals(testKey, store.secret("qa-backup"))
+            assertEquals("replacement", store.secret("qa-backup"))
+            assertEquals(testKey, store.secret("paintbox_qa"))
             assertEquals(panel[origin], PortableBackup.snapshot(context, setOf(origin))[origin])
             val oldJson = kotlinx.serialization.json.Json.encodeToString(AppData.serializer(), original)
             val legacy = BackupArchive.read(oldJson.byteInputStream(), context.cacheDir)
@@ -66,7 +69,7 @@ class PersonalDataTest {
             assertEquals(restoredConfig, store.settings.first())
         } finally {
             store.settings.first().readingFonts.filter { it.id == "qa-backup-font" }.forEach { File(context.filesDir, "reading-fonts/${it.fileName}").delete() }
-            store.update { original }; store.saveSettings(oldSettings); store.setSecret("qa-backup", ""); fontFile.delete()
+            store.update { original }; store.saveSettings(oldSettings); store.setSecret("qa-backup", ""); store.setSecret("paintbox_qa", ""); fontFile.delete()
         }
     }
 }

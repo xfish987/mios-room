@@ -38,7 +38,7 @@ fun PresetPickerScreen(story: Story, data: AppData, vm: MioViewModel, onBack: ()
         }
     }
     editing?.let { preset ->
-        PresetEditor(preset, data.favoritePrompts, vm::toggleFavoritePrompt, vm::editFavoritePrompt, onClose = { editing = null }, onSave = { vm.savePreset(it); editing = null })
+        PresetEditor(preset, data.favoritePrompts, vm::toggleFavoritePrompt, vm::editFavoritePrompt, onClose = { editing = null }, onSave = { vm.savePreset(it) { if (editing == preset) editing = null } })
     }
 }
 

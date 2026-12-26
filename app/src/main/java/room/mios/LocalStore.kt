@@ -196,8 +196,7 @@ class LocalStore(private val context: Context, databaseName: String = "mio.db") 
     suspend fun exportBackup(output: java.io.OutputStream, password: String? = null) = lock.withLock {
         val snapshot = complete(current())
         val privateBytes = password?.let {
-            val names = preferences.data.first().asMap().keys.map { it.name }.filter { it.startsWith("secret_") && !it.startsWith("secret_paintbox_") }.map { it.removePrefix("secret_") }
-            PortableBackup.seal(PrivateBackup(names.associateWith { name -> secret(name) }, PortableBackup.snapshot(context, snapshot.readerOrigins())), it)
+            PortableBackup.seal(PrivateBackup(emptyMap(), PortableBackup.snapshot(context, snapshot.readerOrigins())), it)
         }
         val config = settings.first()
         val file = java.io.File.createTempFile("verified-backup-", ".zip", context.cacheDir)
@@ -225,7 +224,22 @@ class LocalStore(private val context: Context, databaseName: String = "mio.db") 
                 android.graphics.Typeface.createFromFile(file)
                 name
             }
-            val config = incoming.settings?.let { it.copy(readingFonts = it.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }) }
+            val config = incoming.settings?.let { restored ->
+                // A restored endpoint must not silently inherit a local credential for another host.
+                val localUrls = oldSettings.channels.associate { it.id to it.baseUrl }
+                suspend fun safeUrl(id: String, url: String): String {
+                    if (secret("channel_$id").isBlank()) return url
+                    return localUrls[id] ?: oldSettings.baseUrl.takeIf { id == oldSettings.activeChannelId }
+                        ?: error("备份渠道与本机密钥冲突，请先检查 AI 连接")
+                }
+                restored.copy(
+                    channels = restored.channels.map { it.copy(baseUrl = safeUrl(it.id, it.baseUrl)) },
+                    baseUrl = safeUrl(restored.activeChannelId, restored.baseUrl),
+                    summaryUrl = if (secret("summary").isBlank()) restored.summaryUrl else oldSettings.summaryUrl,
+                    embeddingUrl = if (secret("embedding").isBlank()) restored.embeddingUrl else oldSettings.embeddingUrl,
+                    readingFonts = restored.readingFonts.map { font -> font.copy(fileName = remap.getValue(font.fileName)) }
+                )
+            }
             val migrated = incoming.data.withCurrentBundledPreset(context.bundledRongPreset(), context.bundledMeowssiahPreset())
                 .withMoonCheese(context).withBundledChocochip(context.bundledChocochipPreset())
                 .withBundledMioAvatar(context.assets.open("avatar-presets/cover-01.jpg").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) })
@@ -235,11 +249,7 @@ class LocalStore(private val context: Context, databaseName: String = "mio.db") 
             portable?.let {
                 val changes = previousOrigins.keys.associateWith { emptyMap<String,String>() } + it.origins
                 PortableBackup.restore(context, changes)
-                val encrypted = it.secrets.mapValues { (_, value) -> encryptSecret(value) }
-                preferences.edit { prefs ->
-                    prefs.asMap().keys.filter { key -> key.name.startsWith("secret_") }.forEach { key -> prefs.remove(key) }
-                    encrypted.forEach { (name, value) -> prefs[stringPreferencesKey("secret_$name")] = value }
-                }
+                // Credentials are device-local, even when reading an older archive.
             }
             cached = null
         } catch (error: Exception) {
@@ -282,5 +292,3 @@ class LocalStore(private val context: Context, databaseName: String = "mio.db") 
         }.generateKey()
     }
 }
-
-

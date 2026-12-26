@@ -20,9 +20,9 @@ class RosterScrollTest {
         val grid = ui.onNodeWithTag("character-grid")
         grid.performScrollToIndex(40)
         grid.performTouchInput { swipeDown(durationMillis = 600) }
-        ui.onNodeWithContentDescription("CHARACTOR").assertDoesNotExist()
+        ui.onNodeWithText("联系人").assertDoesNotExist()
         grid.performScrollToIndex(2)
         grid.performTouchInput { swipeDown(durationMillis = 600) }
-        ui.onNodeWithContentDescription("CHARACTOR").assertIsDisplayed()
+        ui.onNodeWithText("联系人").assertIsDisplayed()
     }
 }
